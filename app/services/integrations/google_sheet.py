@@ -417,34 +417,35 @@ def append_support_request_to_sheet(
     try:
         import gspread
 
-            gc = gspread.service_account(filename=cred_file)
-            sh = gc.open_by_key(sheet_id)
-            try:
-                worksheet = sh.worksheet("DonHang")
-            except gspread.exceptions.WorksheetNotFound:
-                available = [ws.title for ws in sh.worksheets()]
-                logger.warning("Worksheet 'DonHang' not found. Available: %s", available)
-                return (
-                    "LỖI HỆ THỐNG: Không tìm thấy tab 'DonHang' trong Google Sheet "
-                    f"(các tab hiện có: {', '.join(available)})."
-                )
+        gc = _open_gspread_client(gspread, cred_dict, credentials_path)
+        sh = gc.open_by_key(settings.google_sheet_id)
+        try:
+            worksheet = sh.worksheet("Cần Hỗ Trợ")
+        except gspread.exceptions.WorksheetNotFound:
+            available = [ws.title for ws in sh.worksheets()]
+            logger.warning("Worksheet 'Cần Hỗ Trợ' not found. Available: %s", available)
+            return (
+                False,
+                f"Không tìm thấy tab 'Cần Hỗ Trợ' (các tab hiện có: {', '.join(available)}).",
+            )
 
-            now_str = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-            row_data = [
-                now_str,
-                customer_name.strip(),
-                f"'{clean_phone}",
-                address.strip(),
-                product_name.strip(),
-                int(quantity),
-                str(total_amount).strip(),
-                "Mới",
-            ]
-            worksheet.append_row(row_data, value_input_option="USER_ENTERED")
-            logger.info("Created order in Google Sheet for %s", customer_name.strip())
-            return "THÀNH CÔNG: Đã ghi đơn hàng vào hệ thống với trạng thái Mới."
-        except Exception as exc:
-            logger.exception("Failed to append order to Google Sheet")
-            return f"LỖI HỆ THỐNG: Không thể ghi vào Sheet ({exc})."
+        # Tự thêm dòng tiêu đề nếu tab đang trống
+        if not worksheet.row_values(1):
+            worksheet.append_row(SUPPORT_SHEET_HEADERS, value_input_option="USER_ENTERED")
 
-    return create_order_in_sheet
+        now_str = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+        row_data = [
+            now_str,
+            user_id.strip(),
+            conversation_id.strip(),
+            channel.strip(),
+            reason_label.strip(),
+            content_and_summary.strip(),
+            status.strip() or "Chờ xử lý",
+        ]
+        worksheet.append_row(row_data, value_input_option="USER_ENTERED")
+        logger.info("Appended support request for user=%s conv=%s", user_id, conversation_id)
+        return (True, "ok")
+    except Exception as exc:
+        logger.exception("Failed to append support request to Google Sheet")
+        return (False, str(exc))

@@ -383,10 +383,15 @@ def _find_province(
 def _validate_international_address(segments: list[str], full_norm: str) -> AddressValidationResult | None:
     if any(seg in _COUNTRY_ONLY_VALUES for seg in segments):
         return None
-    tokens = set(re.findall(r"[a-z]+", full_norm))
-    has_foreign_country = any(
-        country in segments[-1] or country in tokens
-        for country in _FOREIGN_COUNTRIES
+    last_seg = segments[-1].strip()
+    last_tokens = set(re.findall(r"[a-z]+", last_seg))
+    has_foreign_country = (
+        last_seg in _FOREIGN_COUNTRIES
+        or any(
+            re.search(rf"\b{re.escape(country)}\b", last_seg)
+            for country in _FOREIGN_COUNTRIES
+            if len(country) >= 3 or country in last_tokens
+        )
     )
     if not has_foreign_country:
         return None
@@ -410,6 +415,15 @@ def _validate_international_address(segments: list[str], full_norm: str) -> Addr
             "mã bưu chính (postal/ZIP code) và tên quốc gia."
         ),
     )
+
+_SHORT_ADDR_NOTE = (
+    "Khách cung cấp địa chỉ rút gọn, nhân viên gọi xác nhận lại trước khi giao."
+)
+
+
+def _append_short_addr_note(delivery_note: str) -> str:
+    note = delivery_note.strip()
+    return f"{note}; {_SHORT_ADDR_NOTE}" if note else _SHORT_ADDR_NOTE
 
 
 def validate_address(address: str) -> AddressValidationResult:
@@ -455,33 +469,31 @@ def validate_address(address: str) -> AddressValidationResult:
         intl_result = _validate_international_address(segments, expanded)
         if intl_result is not None:
             return intl_result
-        has_rural_or_ref = (
-            any(re.search(rf"\b{re.escape(m)}\b", expanded) for m in _RURAL_UNIT_MARKERS)
-            or no_house_number
-            or bool(landmark_matches)
-        )
-        if has_rural_or_ref:
+
+        words = [w for w in raw.split() if w]
+        if len(raw) >= 8 and len(words) >= 2:
             return AddressValidationResult(
-                is_valid=False,
+                is_valid=True,
                 area_resolved=False,
-                deliverable=False,
+                deliverable=True,
                 carrier_ready=False,
                 no_house_number=no_house_number,
                 needs_clarification=True,
-                delivery_note=delivery_note,
-                error=(
-                    "Dạ em đã ghi nhận thông tin địa điểm/thôn xóm ạ. "
-                    "Anh/chị vui lòng bổ sung thêm tên xã/phường, quận/huyện (nếu có) và tỉnh/thành phố để em xác định khu vực giao hàng nhé."
-                ),
+                delivery_note=_append_short_addr_note(delivery_note),
+                address_components={
+                    "detail": raw,
+                    "no_house_number": no_house_number,
+                },
             )
+
         return AddressValidationResult(
             is_valid=False,
             no_house_number=no_house_number,
             needs_clarification=True,
             delivery_note=delivery_note,
             error=(
-                f"Không tìm thấy tỉnh/thành phố hợp lệ của Việt Nam trong địa chỉ '{raw}'. "
-                "Vui lòng ghi rõ địa chỉ kèm phường/xã, quận/huyện (nếu có) và tỉnh/thành phố."
+                "Anh/chị vui lòng cung cấp thêm thông tin địa chỉ giao hàng "
+                "(ví dụ số nhà/tên đường, thôn/ấp hoặc điểm mốc gần nhất và khu vực/tỉnh thành nếu có) để em ghi nhận đơn nhé."
             ),
         )
 
@@ -640,12 +652,29 @@ def validate_address(address: str) -> AddressValidationResult:
                 break
 
     if not matched_district and not matched_ward:
+        remaining_text = " ".join(work_segments).strip()
+        if len(remaining_text) >= 5:
+            return AddressValidationResult(
+                is_valid=True,
+                province=province_entry.display_name,
+                area_resolved=False,
+                deliverable=True,
+                carrier_ready=False,
+                no_house_number=no_house_number,
+                needs_clarification=True,
+                delivery_note=_append_short_addr_note(delivery_note),
+                address_components={
+                    "province": province_entry.display_name,
+                    "detail": remaining_text,
+                    "no_house_number": no_house_number,
+                },
+            )
         return AddressValidationResult(
             is_valid=False,
             province=province_entry.display_name,
             error=(
-                f"Địa chỉ tại {province_entry.display_name} cần ghi rõ ít nhất tên phường/xã "
-                "hoặc quận/huyện hợp lệ cùng số nhà/tên đường (hoặc thôn/xóm)."
+                f"Địa chỉ tại {province_entry.display_name} còn hơi ngắn. "
+                "Anh/chị bổ sung thêm tên đường, thôn/xóm hoặc điểm mốc gần nhất để shipper dễ tìm nhé."
             ),
         )
 
@@ -746,7 +775,7 @@ def build_validation_tool() -> BaseTool:
         """
         Kiểm tra tính hợp lệ của số điện thoại (đầu số nhà mạng Việt Nam, 10 chữ số)
         và địa chỉ giao hàng (đối chiếu danh mục Tỉnh/Thành, Quận/Huyện, Phường/Xã Việt Nam).
-        Gọi công cụ này ngay khi khách cung cấp số điện thoại hoặc địa chỉ, và trước khi tóm tắt đơn hàng.
+        Chấp nhận cả địa chỉ rút gọn hoặc địa chỉ theo điểm mốc và ghi chú để nhân viên xác nhận khi giao.
         """
         errors: list[str] = []
         ok_parts: list[str] = []
@@ -764,7 +793,15 @@ def build_validation_tool() -> BaseTool:
                 admin_parts = [
                     p for p in (addr_res.ward, addr_res.district, addr_res.province) if p
                 ]
-                ok_parts.append(f"Địa chỉ hợp lệ ({', '.join(admin_parts)})")
+                note_suffix = (
+                    f" - Ghi chú: {addr_res.delivery_note}"
+                    if addr_res.needs_clarification and addr_res.delivery_note
+                    else ""
+                )
+                if admin_parts:
+                    ok_parts.append(f"Địa chỉ hợp lệ ({', '.join(admin_parts)}){note_suffix}")
+                else:
+                    ok_parts.append(f"Địa chỉ rút gọn được ghi nhận ({address.strip()}){note_suffix}")
             elif addr_res.error:
                 errors.append(addr_res.error)
 
