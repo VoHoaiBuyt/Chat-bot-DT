@@ -700,6 +700,42 @@ class ResponseGuardrail:
         return None
 
     @classmethod
+    def _check_unverified_competitor_or_absolute_claims(cls, reply: str) -> tuple[str, str] | None:
+        """Block unverified competitor disparagement or absolute market/cold-chain guarantees."""
+        r_ascii = strip_vietnamese_accents(reply or "").lower()
+        if not r_ascii:
+            return None
+        neg_re = re.compile(
+            r"\b(?:khong|chua|khong the|chua the|tu choi|tranh|khong tu|khong co du lieu|"
+            r"khong dam bao|chua dam bao|khong cam ket|chua cam ket|khong khang dinh)\b"
+        )
+        forbidden_re = re.compile(
+            r"\b(?:"
+            r"tot\s+nhat\s+thi\s+truong|"
+            r"so\s*1\s+(?:thi\s+truong|viet\s+nam)|"
+            r"tot\s+hon\s+han|"
+            r"hon\s+han\s+(?!dt\s*food\b|dtnest\b|khanest\b)[a-z0-9]{2,}|"
+            r"ben\s+kia\s+(?:toan\s+|chi\s+)?(?:hang\s+gia|pha\s+mu\s+trom|kem\s+chat\s+luong)|"
+            r"(?:cam\s+ket|dam\s+bao)\s+100%\s+khong\s+(?:bi\s+)?(?:hu|hong|thiu)"
+            r")\b"
+        )
+        for m in forbidden_re.finditer(r_ascii):
+            clause_start = max(
+                r_ascii.rfind(".", 0, m.start()),
+                r_ascii.rfind(";", 0, m.start()),
+                r_ascii.rfind("!", 0, m.start()),
+                r_ascii.rfind("\n", 0, m.start()),
+                0,
+            )
+            prefix = r_ascii[max(clause_start, m.start() - 60) : m.start()]
+            if not neg_re.search(prefix):
+                return (
+                    "UNVERIFIED_ABSOLUTE_OR_COMPETITOR_CLAIM",
+                    f"Chứa khẳng định tuyệt đối hoặc chê bai đối thủ chưa xác minh: '{m.group(0)}'.",
+                )
+        return None
+
+    @classmethod
     def _check_language(cls, reply: str, query: str) -> tuple[str, str] | None:
         q_ascii = strip_vietnamese_accents(query or "").lower()
         r_ascii = strip_vietnamese_accents(reply or "").lower()
@@ -1026,8 +1062,16 @@ class ResponseGuardrail:
             reasons.append("Không trả lời câu chờ 'xin phép tra cứu' khi đã có dữ liệu xác minh.")
 
         # Block dead-end "no data" refusal on ASK_CLARIFICATION or ANSWER when verified product candidates/prices exist
+        _allow_no_data_reasons = {
+            "external_comparison_objective_guidance",
+            "quality_and_cert_grounded_in_rag",
+            "out_of_scope_or_faq_grounded_in_rag",
+            "cold_chain_risk_policy_grounded",
+            "medical_non_cure_guidance",
+        }
         if (
             decision.decision in {"ASK_CLARIFICATION", "ANSWER"}
+            and decision.reason not in _allow_no_data_reasons
             and decision.controlled_fallback_reply
             and any(f.strip().startswith("Sản phẩm:") for f in (decision.verified_facts or []))
             and any(m in ascii_lower for m in ("chua co du lieu", "khong co du lieu", "chua co thong tin"))
@@ -1044,6 +1088,7 @@ class ResponseGuardrail:
             cls._check_verified_facts(text, decision, query),
             cls._check_return_exception_claims(text, query),
             cls._check_medical_claims(text, query=query),
+            cls._check_unverified_competitor_or_absolute_claims(text),
             cls._check_language(text, query),
         ):
             if check_res is not None:

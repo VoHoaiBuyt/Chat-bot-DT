@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import re
+import time
 from typing import Any
 
 import httpx
@@ -56,12 +58,54 @@ class GeminiEmbeddings(Embeddings):
             "x-goog-api-key": self.api_key,
         }
 
+    @staticmethod
+    def _extract_retry_delay_seconds(response: httpx.Response, fallback: float, max_wait: float) -> float:
+        retry_after = (response.headers.get("retry-after") or "").strip()
+        if retry_after:
+            try:
+                return min(max_wait, max(1.0, float(retry_after)))
+            except ValueError:
+                pass
+        try:
+            m = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', response.text or "")
+            if m:
+                return min(max_wait, max(1.0, float(m.group(1)) + 2.0))
+        except Exception:
+            pass
+        return min(max_wait, fallback)
+
+    def _post_with_retry(
+        self,
+        client: httpx.Client,
+        url: str,
+        payload: dict[str, Any],
+        *,
+        max_retries: int = 0,
+        max_wait_seconds: float = 65.0,
+    ) -> httpx.Response:
+        backoff_fallbacks = (25.0, 45.0, 65.0)
+        attempt = 0
+        while True:
+            response = client.post(url, headers=self._headers(), json=payload)
+            if response.status_code != 429 or attempt >= max_retries:
+                response.raise_for_status()
+                return response
+            fallback_wait = backoff_fallbacks[min(attempt, len(backoff_fallbacks) - 1)]
+            wait_s = self._extract_retry_delay_seconds(response, fallback_wait, max_wait_seconds)
+            attempt += 1
+            logger.warning(
+                "Gemini embeddings hit HTTP 429 (attempt %d/%d); sleeping %.1fs before retry.",
+                attempt,
+                max_retries,
+                wait_s,
+            )
+            time.sleep(wait_s)
+
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
 
         url = f"{self.base_url}/models/{self.model}:batchEmbedContents"
-        headers = self._headers()
         vectors: list[list[float]] = []
 
         with httpx.Client(timeout=self.timeout) as client:
@@ -77,8 +121,13 @@ class GeminiEmbeddings(Embeddings):
                         for text in batch
                     ]
                 }
-                response = client.post(url, headers=headers, json=payload)
-                response.raise_for_status()
+                response = self._post_with_retry(
+                    client,
+                    url,
+                    payload,
+                    max_retries=3,
+                    max_wait_seconds=65.0,
+                )
                 body = response.json()
                 raw_embeddings = body.get("embeddings")
                 if not isinstance(raw_embeddings, list) or len(raw_embeddings) != len(batch):
@@ -102,8 +151,7 @@ class GeminiEmbeddings(Embeddings):
             "taskType": "RETRIEVAL_QUERY",
         }
         with httpx.Client(timeout=self.timeout) as client:
-            response = client.post(url, headers=self._headers(), json=payload)
-            response.raise_for_status()
+            response = self._post_with_retry(client, url, payload, max_retries=0)
             body = response.json()
 
         embedding = body.get("embedding")

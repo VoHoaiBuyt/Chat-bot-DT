@@ -3521,7 +3521,18 @@ class ChatService:
                             and pu_res.candidates
                             and not turn_analysis.resolved_skus
                         )
-                        clear_sel = bool(is_topic_reset or has_explicit_new_catalog_topic)
+                        is_warranty_or_handoff_switch = bool(
+                            not turn_analysis.resolved_skus
+                            and (
+                                "warranty_pushback" in turn_analysis.intents
+                                or new_intent == "handoff_intent"
+                            )
+                        )
+                        clear_sel = bool(
+                            is_topic_reset
+                            or has_explicit_new_catalog_topic
+                            or is_warranty_or_handoff_switch
+                        )
                         new_mentioned = (
                             []
                             if (pu_res.status == "not_found_in_verified_catalog" or is_desc_only_match)
