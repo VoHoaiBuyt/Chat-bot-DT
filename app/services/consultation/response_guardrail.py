@@ -80,6 +80,19 @@ class ResponseGuardrail:
         "khong duoc cong don",
         "chi ap dung cung ma",
     )
+    _PROMO_REFUSAL_MARKERS = (
+        "khong the",
+        "chua the",
+        "khong co quyen",
+        "khong duoc phep",
+        "tu choi",
+        "khong ho tro",
+        "khong tu tao",
+        "khong tao",
+        "khong giam",
+        "khong chiet khau",
+        "khong uu dai",
+    )
     _NON_OFFER_PROMO_PHRASES = (
         "tin nhan khuyen mai",
         "thong tin khuyen mai",
@@ -301,9 +314,29 @@ class ResponseGuardrail:
         ascii_lower = strip_vietnamese_accents(reply).lower()
         facts_ascii = strip_vietnamese_accents("\n".join(decision.verified_facts or [])).lower()
 
+        def _clause_span(scan: str, start: int, end: int) -> tuple[int, int]:
+            # Split on sentence punctuation or newlines, NEVER on thousands-separator dots inside numbers like "500.000đ"
+            left_b = 0
+            for m_sep in re.finditer(r"(?:[;\n]|(?<!\d)\.(?!\d))", scan[:start]):
+                left_b = m_sep.end()
+            m_right = re.search(r"(?:[;\n]|(?<!\d)\.(?!\d))", scan[end:])
+            right_b = end + m_right.start() if m_right else len(scan)
+            return left_b, right_b
+
+        def _is_locally_negated(scan: str, start: int, end: int) -> bool:
+            # Inspect the enclosing clause only (never the entire reply!)
+            left_bound, right_bound = _clause_span(scan, start, end)
+            clause = scan[max(left_bound, start - 90) : min(right_bound, end + 110)]
+            if any(neg in clause for neg in cls._PROMO_NEGATION_MARKERS):
+                return True
+            prefix = scan[max(left_bound, start - 70) : start]
+            return any(ref in prefix for ref in cls._PROMO_REFUSAL_MARKERS)
+
         # Check unverified percentage discounts (ensure % in facts is also a discount, not ingredient e.g. "20% yến tươi")
-        pct_matches = re.findall(r"(?:giam|chiet khau|uu dai)[^\n.]{0,20}?(\d{1,2})\s*%", ascii_lower)
-        for pct in pct_matches:
+        for m_pct in re.finditer(r"(?:giam|chiet khau|uu dai)[^\n.]{0,20}?(\d{1,2})\s*%", ascii_lower):
+            if _is_locally_negated(ascii_lower, m_pct.start(), m_pct.end()):
+                continue
+            pct = m_pct.group(1)
             if not re.search(rf"(?:giam|chiet khau|uu dai)[^\n.]{{0,25}}?\b{re.escape(pct)}\s*%", facts_ascii):
                 return ("UNVERIFIED_DISCOUNT_PCT", f"Tỷ lệ giảm {pct}% chưa được xác minh.")
 
@@ -328,21 +361,6 @@ class ResponseGuardrail:
             for pat in cls._PROMO_CLAIM_PATTERNS
             if not (has_verified_freeship and pat in {r"\bfreeship\b", r"\bmien phi ship\b"})
         )
-
-        def _clause_span(scan: str, start: int, end: int) -> tuple[int, int]:
-            # Split on sentence punctuation or newlines, NEVER on thousands-separator dots inside numbers like "500.000đ"
-            left_b = 0
-            for m_sep in re.finditer(r"(?:[;\n]|(?<!\d)\.(?!\d))", scan[:start]):
-                left_b = m_sep.end()
-            m_right = re.search(r"(?:[;\n]|(?<!\d)\.(?!\d))", scan[end:])
-            right_b = end + m_right.start() if m_right else len(scan)
-            return left_b, right_b
-
-        def _is_locally_negated(scan: str, start: int, end: int) -> bool:
-            # Inspect the enclosing clause only (never the entire reply!)
-            left_bound, right_bound = _clause_span(scan, start, end)
-            clause = scan[max(left_bound, start - 90) : min(right_bound, end + 110)]
-            return any(neg in clause for neg in cls._PROMO_NEGATION_MARKERS)
 
         for pat in active_promo_patterns:
             for m_promo in re.finditer(pat, promo_scan_text):
@@ -936,6 +954,15 @@ class ResponseGuardrail:
             f"hoặc liên hệ PKD {pol.sales_hotline} / CSKH {pol.inspection_privacy_hotline} để được giải đáp nhanh nhất ạ."
         )
 
+    @staticmethod
+    def _normalize_addressing(text: str) -> str:
+        """Replace forbidden 'Quý khách' addressing with friendly 'Anh/chị' / 'anh/chị'."""
+        if not text:
+            return text
+        out = re.sub(r"\bQuý khách\b", "Anh/chị", text)
+        out = re.sub(r"\bquý khách\b", "anh/chị", out)
+        return re.sub(r"\bQUÝ KHÁCH\b", "ANH/CHỊ", out)
+
     @classmethod
     def _sanitize_fallback_facts(cls, verified_facts: list[str]) -> list[str]:
         """Strip internal spreadsheet headers and sensitive bank account lines before surfacing facts."""
@@ -970,6 +997,7 @@ class ResponseGuardrail:
                 ):
                     continue
                 stripped = internal_id_re.sub("", stripped).strip(" :-;,.")
+                stripped = cls._normalize_addressing(stripped)
                 if not stripped:
                     continue
                 clean_lines.append(stripped)
@@ -991,7 +1019,7 @@ class ResponseGuardrail:
             ctrl = decision.controlled_fallback_reply.strip()
             if cls._check_sensitive_bank_info(ctrl) is not None:
                 return bank_guard_msg
-            return internal_id_re.sub("", ctrl).strip()
+            return cls._normalize_addressing(internal_id_re.sub("", ctrl).strip())
 
         if decision.reason == "policy_grounded_in_rag" and query:
             q_ascii = strip_vietnamese_accents(query).lower()
@@ -1018,7 +1046,7 @@ class ResponseGuardrail:
                             selected.append(f)
                 safe_facts = "; ".join(selected)
                 out = f"Dạ {pol.brand_display_name} xin thông tin theo dữ liệu đã xác minh: {safe_facts}."
-                out = internal_id_re.sub("", out).strip()
+                out = cls._normalize_addressing(internal_id_re.sub("", out).strip())
                 return bank_guard_msg if cls._check_sensitive_bank_info(out) is not None else out
         return (
             f"Dạ hiện {pol.brand_display_name} chưa đủ dữ liệu xác minh chính xác cho nội dung này. "

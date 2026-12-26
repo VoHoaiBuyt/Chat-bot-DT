@@ -21,6 +21,12 @@ _WARRANTY_BOOST_RE = re.compile(
 )
 _GI_CONTEXT_RE = re.compile(r"\b(?:duong huyet|tieu duong|chi so)\b")
 _PROMO_BUY_GET_RE = re.compile(r"\bmua\s+\d+(?:\s+\w+){0,4}\s+tang\s+\d+\b")
+_NON_PRICE_BAO_NHIEU_RE = re.compile(
+    r"\b(?:chi so gi|duong huyet|bao nhieu\s+(?:tuoi|thang|gio|phut|giay|do|gam|g|kg|ml|l|lit|cal|calo|kcal|phan tram|%)|ngam\s+bao\s+nhieu\s+phut)\b"
+)
+_REAL_PRICE_OR_PROMO_RE = re.compile(
+    r"\b(?:tien|vnd|dong|khuyen mai|uu dai|giam gia|ctkm|tang|qua tang|tang kem|bao gia|gia le|gia thung|gia ban le)\b"
+)
 
 
 def _match_word_boundary_ascii(phrase: str, ascii_text: str) -> bool:
@@ -98,33 +104,50 @@ def select_prompt_modules(
             selected.append("warranty_pushback")
 
     # 3. Context-aware & word-boundary keyword fallback scan
+    promo_raw_lower = q_raw_lower.replace("tin nhắn khuyến mãi", " ")
+    promo_ascii = q_ascii.replace("tin nhan khuyen mai", " ")
+    has_non_price_bao_nhieu = bool(_NON_PRICE_BAO_NHIEU_RE.search(q_ascii))
+    has_real_price_or_promo = bool(_REAL_PRICE_OR_PROMO_RE.search(promo_ascii)) or (
+        _match_word_boundary_ascii("gia", promo_ascii)
+        and "nguoi gia" not in promo_ascii
+        and "gia ban toi thieu" not in promo_ascii
+    )
     for name, spec in modules.items():
         if name in selected:
             continue
         accented_kws = spec.get("accented_keywords") or []
         ascii_kws = spec.get("ascii_keywords") or spec.get("keywords") or []
+        scan_raw = promo_raw_lower if name == "promo_pricing" else q_raw_lower
+        scan_ascii = promo_ascii if name == "promo_pricing" else q_ascii
 
         matched = False
-        if has_accents and any(_match_word_boundary_unicode(str(kw), q_raw_lower) for kw in accented_kws):
+        if has_accents and any(_match_word_boundary_unicode(str(kw), scan_raw) for kw in accented_kws):
             matched = True
-        if not matched and any(_match_word_boundary_ascii(str(kw), q_ascii) for kw in ascii_kws):
+        if not matched:
+            for kw in ascii_kws:
+                kw_str = str(kw)
+                if name == "promo_pricing" and kw_str.strip().lower() == "bao nhieu":
+                    if has_non_price_bao_nhieu and not has_real_price_or_promo:
+                        continue
+                if _match_word_boundary_ascii(kw_str, scan_ascii):
+                    matched = True
+                    break
+        if matched:
             # Avoid matching B2B minimum retail price ("giá bán tối thiểu (MAP)") or "tăng đường huyết" as promo
-            if name == "promo_pricing" and "gia ban toi thieu" in q_ascii and "khuyen mai" not in q_ascii and "tặng" not in q_raw_lower:
+            if name == "promo_pricing" and "gia ban toi thieu" in scan_ascii and "khuyen mai" not in scan_ascii and "tặng" not in scan_raw:
                 matched = False
-            elif name == "payment_legal_b2b" and _match_word_boundary_ascii("map", q_ascii) and not any(
-                _match_word_boundary_ascii(ctx, q_ascii)
+            elif name == "payment_legal_b2b" and _match_word_boundary_ascii("map", scan_ascii) and not any(
+                _match_word_boundary_ascii(ctx, scan_ascii)
                 for ctx in ("gia ban", "quy dinh", "dai ly", "chiet khau", "muc phat", "nha phan phoi")
             ):
                 matched = False
-            else:
-                matched = True
 
         # Extra disambiguated rules
         if not matched and name == "medical_nutrition":
             if re.search(r"\bgi\b", q_ascii) and _GI_CONTEXT_RE.search(q_ascii):
                 matched = True
         if not matched and name == "promo_pricing":
-            if _PROMO_BUY_GET_RE.search(q_ascii):
+            if _PROMO_BUY_GET_RE.search(promo_ascii):
                 matched = True
 
         if matched:

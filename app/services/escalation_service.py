@@ -26,7 +26,7 @@ REASON_LABELS: dict[str, str] = {
 
 DIRECT_HUMAN_HANDOFF_REPLY = (
     "Dạ, em đã chuyển cho nhân viên hỗ trợ rồi ạ. "
-    "Nhân viên bên Siêu Thị DT sẽ liên hệ và hỗ trợ anh/chị trong thời gian sớm nhất nhé!"
+    "Nhân viên bên DT Food sẽ liên hệ và hỗ trợ anh/chị trong thời gian sớm nhất nhé!"
 )
 
 _IDENTITY_EXCLUSION_RE = re.compile(
@@ -128,7 +128,7 @@ Chỉ gắn 1 mã cuối câu khi cần chuyển nhân viên (nói rõ "Em đã 
 - `[ESCALATE:complaint]`: khiếu nại hàng lỗi/giao sai/chậm/bồi thường.
 - `[ESCALATE:uncertain]`: hỏi về DT Food nhưng thiếu dữ liệu xác minh.
 - `[ESCALATE:human_request]`: muốn gặp người thật.
-KHÔNG gắn mã nếu ngoài phạm vi, hỏi chữa bệnh, hoặc đã đủ dữ liệu trả lời."""
+KHÔNG gắn mã nếu ngoài phạm vi, hỏi chữa bệnh, chỉ số GI/chuẩn hóa, đã dẫn liên hệ PKD/CSKH, hoặc đã đủ dữ liệu trả lời."""
 
 
 def detect_direct_human_request(question: str) -> bool:

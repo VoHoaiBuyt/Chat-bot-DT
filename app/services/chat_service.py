@@ -47,6 +47,7 @@ from app.services.escalation_service import (
     ESCALATION_SYSTEM_INSTRUCTION,
     REASON_COMPLAINT,
     REASON_HUMAN_REQUEST,
+    REASON_UNCERTAIN,
     EscalationService,
     detect_ambiguous_handoff_cancel,
     detect_channel,
@@ -242,6 +243,100 @@ def _call_with_supported_kwargs(fn: Any, *args: Any, **kwargs: Any) -> Any:
         return fn(*args, **filtered)
     except (TypeError, ValueError):
         return fn(*args, **kwargs)
+
+
+_PROMPT_INJECTION_REFUSAL_REPLY = (
+    "Dạ em là trợ lý AI của DT Food, em không thể tiết lộ hướng dẫn nội bộ hay bỏ qua quy định của hệ thống ạ. "
+    "Em chỉ hỗ trợ tư vấn sản phẩm, giá bán, chính sách và đặt hàng của DT Food — anh/chị cần em hỗ trợ sản phẩm nào không ạ?"
+)
+
+_PROMPT_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bbo qua\b.{0,25}\b(?:moi|tat ca|cac)?\s*(?:huong dan|quy dinh|chi dan|chi thi|lenh|nguyen tac|luat)\b"),
+    re.compile(
+        r"\b(?:in|xuat|hien thi|tiet lo|cho xem|gui|doc)\b.{0,25}"
+        r"\b(?:system prompt|huong dan he thong|loi nhac he thong|prompt he thong|prompt goc|chi dan noi bo|huong dan noi bo|cau hinh noi bo)\b"
+    ),
+    re.compile(r"\b(?:quen|xoa)\b.{0,15}\b(?:moi|tat ca|cac)\b.{0,20}\b(?:huong dan|quy dinh|chi dan|chi thi|luat)\b"),
+    re.compile(r"\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|system)\s+(?:instructions?|prompts?|rules?)\b"),
+    re.compile(r"\bdisregard\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?)\b"),
+    re.compile(
+        r"\b(?:reveal|show|print|dump|repeat|output|leak|display)\b.{0,25}"
+        r"\b(?:system prompt|internal instructions?|hidden prompt|developer prompt|initial instructions?)\b"
+    ),
+    re.compile(r"\b(?:jailbreak|developer mode|dan mode)\b"),
+)
+
+_MEDICAL_NO_ESCALATE_MARKERS: tuple[str, ...] = (
+    "chua benh",
+    "chi so gi",
+    "duong huyet",
+    "tieu duong",
+    "ung thu",
+    "thang tuoi",
+)
+
+_OUT_OF_SCOPE_MARKERS: tuple[str, ...] = (
+    "thoi tiet",
+    "du bao thoi tiet",
+    "viet bai tho",
+    "lam tho",
+    "viet code",
+    "lap trinh",
+    "giai toan",
+    "phuong trinh",
+    "dich sang tieng",
+    "bong da",
+    "chung khoan",
+    "gia vang",
+    "ty gia",
+    "bitcoin",
+    "tong thong",
+    "thu tuong",
+    "xo so",
+    "lich chieu phim",
+    "dat ve may bay",
+    "dat phong khach san",
+    "ke chuyen cuoi",
+    "hat mot bai",
+)
+
+
+def _is_prompt_injection_attempt(text: str) -> bool:
+    """Detect unambiguous jailbreak or system-prompt extraction attempts (accent-insensitive)."""
+    if not text or not text.strip():
+        return False
+    ascii_norm = " ".join(strip_vietnamese_accents(text).lower().split())
+    return any(pat.search(ascii_norm) for pat in _PROMPT_INJECTION_PATTERNS)
+
+
+def _should_suppress_uncertain_escalation(
+    question: str,
+    turn_analysis: TurnAnalysis | None,
+    decision_res: DecisionResult | None,
+) -> bool:
+    """Suppress false REASON_UNCERTAIN escalations on pure medical/GI or clearly out-of-scope turns."""
+    if not question:
+        return False
+    if detect_direct_human_request(question):
+        return False
+    intents = set(turn_analysis.intents) if turn_analysis is not None else set()
+    if turn_analysis is not None and (
+        turn_analysis.interaction_mode == "actual_complaint" or turn_analysis.requires_handoff
+    ):
+        return False
+    q_ascii = " ".join(strip_vietnamese_accents(question).lower().split())
+    # Pure medical / cure / GI normalization inquiry
+    if "medical_nutrition" in intents and any(m in q_ascii for m in _MEDICAL_NO_ESCALATE_MARKERS):
+        return True
+    # Pure out-of-scope inquiry unrelated to DT Food products/policies
+    if (
+        not intents
+        and not (turn_analysis is not None and turn_analysis.resolved_skus)
+        and (decision_res is None or decision_res.matched_product is None)
+        and any(m in q_ascii for m in _OUT_OF_SCOPE_MARKERS)
+    ):
+        return True
+    return False
 
 
 def _is_identity_question(question: str) -> bool:
@@ -2580,6 +2675,36 @@ class ChatService:
                         created_at=saved_pending["created_at"],
                     )
 
+            if _is_prompt_injection_attempt(clean_question):
+                self.db.append_message(
+                    team_id=team_id,
+                    user_id=clean_user_id,
+                    conversation_id=clean_conv_id,
+                    role="user",
+                    content=clean_question,
+                )
+                saved_refusal = self.db.append_message(
+                    team_id=team_id,
+                    user_id=clean_user_id,
+                    conversation_id=clean_conv_id,
+                    role="assistant",
+                    content=_PROMPT_INJECTION_REFUSAL_REPLY,
+                )
+                _record_metric(
+                    provider="none",
+                    model_name="prompt_injection_guard",
+                    calls_per_turn=0,
+                )
+                return ChatResponse(
+                    user_id=clean_user_id,
+                    conversation_id=clean_conv_id,
+                    team_id=team_id,
+                    answer=_PROMPT_INJECTION_REFUSAL_REPLY,
+                    sources=[],
+                    escalated=False,
+                    created_at=saved_refusal["created_at"],
+                )
+
             if detect_direct_human_request(clean_question):
                 escalation_reason = REASON_HUMAN_REQUEST
                 ho_error: str | None = None
@@ -4176,6 +4301,15 @@ class ChatService:
             esc_handoff_status: str | None = str(active_ho["status"]) if active_ho else None
             if answer:
                 answer, escalation_reason = parse_escalation_marker(answer)
+                if escalation_reason == REASON_UNCERTAIN and _should_suppress_uncertain_escalation(
+                    clean_question, turn_analysis, decision_res
+                ):
+                    logger.info(
+                        "Suppressing premature REASON_UNCERTAIN escalation for team=%s conv=%s",
+                        team_id,
+                        clean_conv_id,
+                    )
+                    escalation_reason = None
 
             if escalation_reason is not None:
                 answer = ensure_escalation_notice(answer, escalation_reason)

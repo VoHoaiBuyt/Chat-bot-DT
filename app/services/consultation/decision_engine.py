@@ -54,6 +54,13 @@ class DecisionResult:
 class ResponseDecisionEngine:
     """Deterministic consultation decision engine enforcing DT Food anti-fabrication rules."""
 
+    _RONG_NHO_USAGE_WARNING = (
+        "Về rong nho tách nước Okinawa: TUYỆT ĐỐI KHÔNG xào/nấu nóng; "
+        "ngâm nước sạch 3 phút cho rong nở đều, rửa lại 2–3 lần nước sạch để giảm mặn, "
+        "sau đó ngâm nước đá lạnh 2–3 phút ăn trực tiếp (kèm xốt mè rang, salad, sushi). "
+        "Bảo quản 6 tháng nơi khô ráo thoáng mát hoặc 12 tháng ngăn mát tủ lạnh 0–4°C."
+    )
+
     _HANDOFF_HUMAN_MARKERS = (
         "gap nhan vien", "noi chuyen voi nhan vien", "noi chuyen voi tu van vien",
         "gap tu van vien", "cho gap nguoi", "ket noi nhan vien",
@@ -140,6 +147,13 @@ class ResponseDecisionEngine:
     @staticmethod
     def _wb(pattern: str, ascii_text: str) -> bool:
         return bool(re.search(rf"(?<![a-z0-9]){re.escape(pattern)}(?![a-z0-9])", ascii_text))
+
+    @classmethod
+    def _is_rong_nho_cooking_query(cls, query: str) -> bool:
+        q_ascii = strip_vietnamese_accents(query or "").lower()
+        return "rong nho" in q_ascii and any(
+            cls._wb(k, q_ascii) for k in ("xao", "nau", "dun", "che bien", "luoc", "chien")
+        )
 
     @classmethod
     def _detect_query_needs(cls, query: str) -> dict[str, bool]:
@@ -1380,6 +1394,8 @@ class ResponseDecisionEngine:
                 gen_facts = [str(d.page_content)[:1200] for d in docs[:3]] + quoted_fact_lines
                 if should_attach_freeship:
                     gen_facts.append(freeship_policy_fact)
+                if self._is_rong_nho_cooking_query(query):
+                    gen_facts.insert(0, self._RONG_NHO_USAGE_WARNING)
                 return DecisionResult(
                     decision="ANSWER",
                     reason="policy_grounded_in_rag" if (needs["wants_policy"] or needs["wants_wholesale"] or needs["wants_bank_transfer"]) else "consultation_grounded_in_rag",
@@ -1389,53 +1405,14 @@ class ResponseDecisionEngine:
                     source_conflict_types=conflict_types,
                 )
 
-            # Branch F: Out-of-scope service / OEM / raw-nest purchase / social jokes (C11, C12, C14)
-            # Also handles semantically matched RAG "Câu ngoài phạm vi" traps (e.g. private-label manufacturing).
-            # Note: unknown product names like "mì tôm yến" remain PARTIAL_ANSWER (never_conclude_not_sold=True).
-            _oos_markers = (
-                "gia cong", "oem", "thu mua", "mua lai to yen",
-                "khong co tien", "het tien",
-            )
-            _is_unknown_product_query = bool(
-                re.search(r"\b(?:co\s+ban|ban)\b", q_edge_ascii)
-                or "mi tom" in q_edge_ascii
-            )
-            if any(m in q_edge_ascii for m in _oos_markers) or (
-                _rag_trap_kind == "out_of_scope" and not _is_unknown_product_query
-            ):
-                if "gia cong" in q_edge_ascii or "oem" in q_edge_ascii:
-                    oos_reply = (
-                        f"Dạ hiện trong tài liệu bán lẻ chưa có thông tin {pol.brand_display_name} nhận gia công OEM/B2B ạ. "
-                        f"Nếu anh/chị có nhu cầu hợp tác sản xuất hoặc đặt số lượng lớn, vui lòng liên hệ trực tiếp PKD {pol.sales_hotline} "
-                        f"(email {pol.support_email}) để được trao đổi cụ thể nhé ạ!"
-                    )
-                elif "thu mua" in q_edge_ascii:
-                    oos_reply = (
-                        f"Dạ hiện {pol.brand_display_name} chỉ cung cấp sản phẩm thành phẩm (Yến chưng KhaNest/DTNest, Yến tươi, Chè yến, Rong nho Okinawa, Thạch rong nho, Nước trái cây Baby Joy) "
-                        f"và chưa có thông tin thu mua tổ yến nguyên liệu trong tài liệu bán hàng ạ. Anh/chị cần hỗ trợ thêm có thể liên hệ PKD {pol.sales_hotline} nhé ạ."
-                    )
-                elif "khong co tien" in q_edge_ascii or "het tien" in q_edge_ascii:
-                    oos_reply = (
-                        f"Dạ không sao đâu anh/chị ơi, khi nào có dịp ghé ủng hộ {pol.brand_display_name} cũng rất vui rồi ạ! "
-                        "Nếu anh/chị muốn tham khảo trước các dòng giá nhẹ để dùng hằng ngày (như KhaNest từ 37.000đ/hũ) hoặc ưu đãi hiện hành thì em gửi thông tin ngay nhé ạ."
-                    )
-                else:
-                    oos_reply = (
-                        f"Dạ hiện trong tài liệu bán lẻ chưa có thông tin xác minh cho yêu cầu này ạ. "
-                        f"Bên em chuyên các dòng Yến chưng KhaNest/DTNest, Yến tươi, Chè yến, Rong nho Okinawa, Thạch rong nho và Nước trái cây Baby Joy. "
-                        f"Nếu anh/chị cần trao đổi thêm (như hợp tác sản xuất/B2B), vui lòng liên hệ PKD {pol.sales_hotline} nhé ạ!"
-                    )
+            if self._is_rong_nho_cooking_query(query):
                 return DecisionResult(
                     decision="ANSWER",
-                    reason="out_of_scope_or_faq_grounded_in_rag",
-                    confidence=0.88,
-                    verified_facts=[
-                        f"Phạm vi kinh doanh {pol.brand_display_name}: Yến chưng KhaNest/DTNest, Yến tươi, Chè yến, Rong nho Okinawa, Thạch rong nho và Nước trái cây Baby Joy (chưa có thông tin nhận gia công OEM hay thu mua tổ yến nguyên liệu).",
-                        *[str(d.page_content)[:800] for d in docs[:2]],
-                        *quoted_fact_lines,
-                    ],
+                    reason="rong_nho_usage_safety_warning",
+                    confidence=0.92,
+                    verified_facts=[self._RONG_NHO_USAGE_WARNING] + quoted_fact_lines,
                     source_refs=doc_sources,
-                    controlled_fallback_reply=oos_reply,
+                    controlled_fallback_reply=f"Dạ {self._RONG_NHO_USAGE_WARNING}",
                     source_conflict_types=conflict_types,
                 )
 
@@ -1804,6 +1781,12 @@ class ResponseDecisionEngine:
 
             if should_attach_freeship and freeship_policy_fact not in facts:
                 facts.append(freeship_policy_fact)
+            if self._is_rong_nho_cooking_query(query) and self._RONG_NHO_USAGE_WARNING not in facts:
+                facts.append(self._RONG_NHO_USAGE_WARNING)
+                if calc_fallback_reply:
+                    calc_fallback_reply = f"{calc_fallback_reply} {self._RONG_NHO_USAGE_WARNING}"
+                else:
+                    calc_fallback_reply = f"Dạ {self._RONG_NHO_USAGE_WARNING}"
 
             if missing:
                 price_bits_partial: list[str] = []
@@ -1938,14 +1921,18 @@ class ResponseDecisionEngine:
         if is_under_12m:
             msg = (
                 f"Dạ các dòng yến trẻ em của {pol.brand_display_name} chỉ phù hợp cho trẻ từ 1 tuổi (12 tháng) trở lên; "
-                "ngưỡng sử dụng cho trẻ dưới 12 tháng hiện đang chuẩn hóa nên em chưa thể khuyến nghị sản phẩm cho bé ạ. "
+                "KHÔNG khuyến nghị sử dụng cho trẻ dưới 12 tháng tuổi ạ. "
                 f"Anh/chị vui lòng tham khảo ý kiến bác sĩ nhi khoa hoặc liên hệ CSKH {pol.inspection_privacy_hotline} để được hỗ trợ thêm nhé ạ."
             )
+            under_12m_facts = [msg]
+            if "rong nho" in strip_vietnamese_accents(query or "").lower():
+                msg = f"{msg}\n\n{self._RONG_NHO_USAGE_WARNING}"
+                under_12m_facts.append(self._RONG_NHO_USAGE_WARNING)
             return DecisionResult(
                 decision="ANSWER",
                 reason="under_12m_safety_guard",
                 confidence=0.95,
-                verified_facts=[msg] + quoted_fact_lines,
+                verified_facts=under_12m_facts + quoted_fact_lines,
                 source_refs=doc_sources,
                 controlled_fallback_reply=msg,
                 source_conflict_types=conflict_types,

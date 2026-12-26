@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
+from app.config import Settings
 from app.main import create_app
+from app.schemas import WidgetCreate
+from app.services.widget_service import DEFAULT_WIDGET_QUICK_REPLIES
 
 
 TEAM_A_BEARER = {"Authorization": "Bearer key-dtfood"}
@@ -557,3 +562,150 @@ def test_widget_embed_js_serving_and_caching_headers(client: TestClient) -> None
     # Conditional GET with matching ETag returns 304 Not Modified
     cached = client.get("/widget/embed.js", headers={"If-None-Match": etag})
     assert cached.status_code == 304
+
+
+def test_widget_quick_replies_strip_swagger_string_placeholder(client: TestClient) -> None:
+    # Create strips case-insensitive "string" placeholders before length check
+    created = _create_widget(
+        client,
+        headers=TEAM_A_BEARER,
+        quick_replies=["string", "  STRING  ", "Hỏi giá", "Ship hàng"],
+    )
+    widget_id = created["id"]
+    assert created["quick_replies"] == ["Hỏi giá", "Ship hàng"]
+
+    # Mixed 8 real items + placeholder "string" succeeds because placeholder is stripped first
+    eight_plus_placeholder = [f"Câu {i}" for i in range(8)] + ["string"]
+    updated_8 = client.put(
+        f"/v1/widgets/{widget_id}",
+        headers=TEAM_A_BEARER,
+        json={"quick_replies": eight_plus_placeholder},
+    )
+    assert updated_8.status_code == 200, updated_8.text
+    assert len(updated_8.json()["quick_replies"]) == 8
+    assert "string" not in [x.lower() for x in updated_8.json()["quick_replies"]]
+
+    # Update with only "string" persists empty list (not literal "string")
+    updated_only_placeholder = client.put(
+        f"/v1/widgets/{widget_id}",
+        headers=TEAM_A_BEARER,
+        json={"quick_replies": ["string", "String"]},
+    )
+    assert updated_only_placeholder.status_code == 200
+    assert updated_only_placeholder.json()["quick_replies"] == []
+
+    # Intentional empty list remains [] on both management and public config
+    pub_empty = client.get(
+        "/v1/widget/config", headers={"X-Widget-Key": created["widget_key"]}
+    )
+    assert pub_empty.status_code == 200
+    assert pub_empty.json()["quick_replies"] == []
+
+    # Legacy DB row containing ["string"] falls back to DEFAULT_WIDGET_QUICK_REPLIES
+    db = client.app.state.db
+    with db._lock:
+        conn = db._connect()
+        try:
+            conn.execute(
+                "UPDATE widget_configs SET quick_replies_json = ? WHERE id = ?",
+                ('["string"]', widget_id),
+            )
+            conn.commit()
+        finally:
+            db._close_conn(conn)
+
+    pub_legacy = client.get(
+        "/v1/widget/config", headers={"X-Widget-Key": created["widget_key"]}
+    )
+    assert pub_legacy.status_code == 200
+    assert pub_legacy.json()["quick_replies"] == DEFAULT_WIDGET_QUICK_REPLIES
+
+    mgmt_legacy = client.get(f"/v1/widgets/{widget_id}", headers=TEAM_A_BEARER)
+    assert mgmt_legacy.status_code == 200
+    assert mgmt_legacy.json()["quick_replies"] == DEFAULT_WIDGET_QUICK_REPLIES
+
+    # Legacy mixed row strips "string" and preserves real items
+    with db._lock:
+        conn = db._connect()
+        try:
+            conn.execute(
+                "UPDATE widget_configs SET quick_replies_json = ? WHERE id = ?",
+                ('["STRING", "Tư vấn yến chưng"]', widget_id),
+            )
+            conn.commit()
+        finally:
+            db._close_conn(conn)
+
+    pub_mixed = client.get(
+        "/v1/widget/config", headers={"X-Widget-Key": created["widget_key"]}
+    )
+    assert pub_mixed.status_code == 200
+    assert pub_mixed.json()["quick_replies"] == ["Tư vấn yến chưng"]
+
+
+def test_widget_brand_defaults_use_dt_food_and_anh_chi(
+    make_settings, fake_embeddings, fake_llm
+) -> None:
+    model = WidgetCreate()
+    assert model.title == "DT Food"
+    assert model.placeholder == "Nhập câu hỏi của anh/chị..."
+
+    default_settings = Settings()
+    assert "DT Food" in default_settings.first_time_greeting_text
+    assert "Siêu Thị DT" not in default_settings.first_time_greeting_text
+    assert "DT Food" in default_settings.first_time_greeting_with_question_text
+    assert "Siêu Thị DT" not in default_settings.first_time_greeting_with_question_text
+
+    app = create_app(
+        settings=make_settings(
+            require_auth_for_chat=False,
+            allow_default_widget_fallback=True,
+            default_team_id="dtfood",
+        ),
+        embeddings=fake_embeddings,
+        llm=fake_llm,
+    )
+    with TestClient(app) as c:
+        cfg = c.get("/v1/widget/config")
+        assert cfg.status_code == 200
+        data = cfg.json()
+        assert data["title"] == "DT Food"
+        assert data["placeholder"] == "Nhập câu hỏi của anh/chị..."
+        assert "DT Food" in data["welcome_message"]
+        assert "Siêu Thị DT" not in data["welcome_message"]
+
+
+def test_widget_js_audit_regressions() -> None:
+    js = Path("app/static/widget.js").read_text(encoding="utf-8")
+
+    # Brand & pronoun consistency
+    assert 'title: "DT Food"' in js
+    assert 'placeholder: "Nhập câu hỏi của anh/chị..."' in js
+    assert "Trợ lý AI của DT Food" in js
+    assert "Anh/chị gửi hơi nhanh, vui lòng đợi một chút rồi thử lại ạ." in js
+    assert "Siêu Thị DT" not in js
+    assert "hỗ trợ bạn" not in js
+    assert "Nhập câu hỏi của bạn" not in js
+    assert "Bạn gửi hơi nhanh" not in js
+
+    # Honest handoff banner wording + clearing on handoff_status
+    assert "Đã gửi yêu cầu hỗ trợ tới nhân viên" in js
+    assert "Đã kết nối tới nhân viên hỗ trợ" not in js
+    assert (
+        "Yêu cầu đã được ghi nhận. Nhân viên DT Food sẽ sớm kiểm tra và liên hệ hỗ trợ anh/chị ạ."
+        in js
+    )
+    assert 'handoffStatus === "closed"' in js
+    assert 'handoffStatus === "cancelled"' in js
+    assert 'handoffStatus === "resolved"' in js
+
+    # "string" quick-reply placeholder sanitization
+    assert 's.toLowerCase() === "string"' in js
+    assert "DEFAULTS.quick_replies.slice()" in js
+
+    # 401/403 stale session rotation & single retry guard
+    assert "res.status === 401 || res.status === 403" in js
+    assert "_retriedAuth" in js
+    assert '"Widget is disabled"' in js
+    assert '"Origin not allowed for this widget"' in js
+    assert '"Widget key required"' in js

@@ -113,7 +113,11 @@ def _clean_allowed_origins(values: list[str]) -> list[str]:
 
 
 def _clean_quick_replies(values: list[str]) -> list[str]:
-    cleaned = [item.strip() for item in values if item and item.strip()]
+    cleaned = [
+        item.strip()
+        for item in values
+        if item and item.strip() and item.strip().lower() != "string"
+    ]
     if len(cleaned) > 8:
         raise ValueError("quick_replies must contain at most 8 items")
     for item in cleaned:
@@ -320,7 +324,7 @@ class WidgetCreate(BaseModel):
         default_factory=list,
         description="Danh sách origin/domain được phép nhúng widget (ví dụ: https://shop.example.com hoặc *).",
     )
-    title: str = Field("Siêu Thị DT", description="Tiêu đề chính hiển thị trên thanh đầu cửa sổ chat.")
+    title: str = Field("DT Food", description="Tiêu đề chính hiển thị trên thanh đầu cửa sổ chat.")
     subtitle: str = Field("Trợ lý AI hỗ trợ 24/7", description="Dòng mô tả phụ dưới tiêu đề widget.")
     primary_color: str = Field("#0F766E", description="Màu chủ đạo dạng hex 6 ký tự (ví dụ: #0F766E).")
     position: WidgetPosition = Field(
@@ -333,7 +337,7 @@ class WidgetCreate(BaseModel):
         "Cần tư vấn sản phẩm? Nhắn em ngay nhé!",
         description="Nội dung bong bóng gợi ý nhỏ cạnh nút mở chat.",
     )
-    placeholder: str = Field("Nhập câu hỏi của bạn...", description="Chữ gợi ý trong ô nhập tin nhắn.")
+    placeholder: str = Field("Nhập câu hỏi của anh/chị...", description="Chữ gợi ý trong ô nhập tin nhắn.")
     quick_replies: list[str] = Field(
         default_factory=list,
         description="Tối đa 8 câu hỏi gợi ý nhanh (mỗi câu tối đa 120 ký tự).",

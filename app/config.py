@@ -193,11 +193,11 @@ class Settings(BaseSettings):
     chat_history_ttl_hours: float = 6.0
 
     first_time_greeting_text: str = (
-        "Dạ em chào anh/chị ạ! Em là Trợ lý AI của Siêu Thị DT, rất vui được hỗ trợ anh/chị. "
+        "Dạ em chào anh/chị ạ! Em là Trợ lý AI của DT Food, rất vui được hỗ trợ anh/chị. "
         "Anh/chị đang cần tư vấn sản phẩm hay thông tin gì ạ?"
     )
     first_time_greeting_with_question_text: str = (
-        "Dạ em chào anh/chị ạ! Em là Trợ lý AI của Siêu Thị DT, rất vui được hỗ trợ anh/chị. "
+        "Dạ em chào anh/chị ạ! Em là Trợ lý AI của DT Food, rất vui được hỗ trợ anh/chị. "
         "Em đã nhận được tin nhắn và đang kiểm tra thông tin trả lời anh/chị ngay ạ!"
     )
 
