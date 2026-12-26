@@ -21,3 +21,7 @@ faiss_index/
 
 # Local security test files
 tests/integration/test_phase1_api_security.py
+
+# Temporary prompt evaluation & browser audit artifacts
+tmp_prompt_eval/
+
