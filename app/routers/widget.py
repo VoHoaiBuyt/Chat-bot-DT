@@ -8,6 +8,10 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from app.auth import TeamContext, require_team_auth
+from app.core.security import (
+    VisitorSessionTokenService,
+    validate_external_conversation_id,
+)
 from app.db import Database
 from app.schemas import (
     ChatRequest,
@@ -44,6 +48,43 @@ def _extract_widget_key(request: Request, widget_key: str | None = None) -> str:
     if header_key:
         return header_key
     return (widget_key or "").strip()
+
+
+def _extract_visitor_token(request: Request, session_token: str | None = None) -> str:
+    header_token = (request.headers.get("X-Visitor-Token") or "").strip()
+    if header_token:
+        return header_token
+    return (session_token or "").strip()
+
+
+def _require_valid_visitor_token(
+    request: Request,
+    *,
+    team_id: str,
+    user_id: str,
+    conversation_id: str,
+    widget_key: str,
+    session_token: str | None = None,
+) -> None:
+    token = _extract_visitor_token(request, session_token)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing visitor session token",
+        )
+    token_service: VisitorSessionTokenService = request.app.state.visitor_token_service
+    if not token_service.verify_token(
+        token,
+        team_id=team_id,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        channel="widget",
+        widget_key=widget_key,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid visitor session token",
+        )
 
 
 def _resolve_public_widget_from_request(
@@ -185,8 +226,11 @@ def get_public_widget_config(
 def public_widget_chat(
     payload: ChatRequest,
     request: Request,
+    response: Response,
     widget_key: str | None = Query(default=None),
+    session_token: str | None = Query(default=None),
 ) -> ChatResponse:
+    validate_external_conversation_id(payload.conversation_id)
     resolved_team_id, _, resolved_key = _resolve_public_widget_from_request(request, widget_key)
 
     visitor_limiter: WidgetVisitorRateLimiter | None = getattr(
@@ -200,13 +244,37 @@ def public_widget_chat(
                 detail="Widget visitor rate limit exceeded",
             )
 
+    clean_user_id = payload.user_id.strip() or "anonymous"
+    clean_conv_id = payload.conversation_id.strip()
+    db: Database = request.app.state.db
+    if clean_conv_id and db.has_any_messages(resolved_team_id, clean_user_id, clean_conv_id):
+        _require_valid_visitor_token(
+            request,
+            team_id=resolved_team_id,
+            user_id=clean_user_id,
+            conversation_id=clean_conv_id,
+            widget_key=resolved_key,
+            session_token=session_token,
+        )
+
     chat_service: ChatService = request.app.state.chat_service
-    return chat_service.chat(
+    chat_resp = chat_service.chat(
         team_id=resolved_team_id,
         user_id=payload.user_id,
         conversation_id=payload.conversation_id,
         question=payload.question,
     )
+    token_service: VisitorSessionTokenService = request.app.state.visitor_token_service
+    signed_token = token_service.issue_token(
+        team_id=resolved_team_id,
+        user_id=chat_resp.user_id,
+        conversation_id=chat_resp.conversation_id,
+        channel="widget",
+        widget_key=resolved_key,
+    )
+    chat_resp.session_token = signed_token
+    response.headers["X-Visitor-Token"] = signed_token
+    return chat_resp
 
 
 @router.get(
@@ -220,10 +288,20 @@ def get_public_widget_conversation_history(
     request: Request,
     user_id: str = "anonymous",
     widget_key: str | None = Query(default=None),
+    session_token: str | None = Query(default=None),
 ) -> ConversationHistoryResponse:
-    resolved_team_id, _, _ = _resolve_public_widget_from_request(request, widget_key)
-    db: Database = request.app.state.db
+    validate_external_conversation_id(conversation_id)
+    resolved_team_id, _, resolved_key = _resolve_public_widget_from_request(request, widget_key)
     clean_user_id = user_id.strip() or "anonymous"
+    _require_valid_visitor_token(
+        request,
+        team_id=resolved_team_id,
+        user_id=clean_user_id,
+        conversation_id=conversation_id,
+        widget_key=resolved_key,
+        session_token=session_token,
+    )
+    db: Database = request.app.state.db
     rows = db.get_recent_messages(
         resolved_team_id,
         clean_user_id,

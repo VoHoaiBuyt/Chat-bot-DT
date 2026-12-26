@@ -54,6 +54,7 @@ def _build_isolated_stack(tmp_path: Path, *, app_secret: str = "test-fb-secret")
         enable_google_sheet=False,
         enable_messenger=True,
         messenger_app_secret=app_secret,
+        messenger_webhook_max_age_seconds=0,
         page_access_token="dummy-page-token",
         verify_token="dummy-verify-token",
         llm_single_pass_info_rag=False,

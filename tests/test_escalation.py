@@ -308,7 +308,10 @@ def test_layer1_direct_human_request_skips_llm_and_persists(
         assert escalations[0]["sheet_synced"] is True
         assert escalations[0]["sheet_error"] == ""
 
-        hist = client.get("/v1/conversations/conv_layer1?user_id=u_layer1")
+        hist = client.get(
+            "/v1/conversations/conv_layer1?user_id=u_layer1",
+            headers={"X-Visitor-Token": data["session_token"]},
+        )
         assert hist.status_code == 200
         assert [m["content"] for m in hist.json()["messages"]] == [
             question,
@@ -429,7 +432,10 @@ def test_layer2_escalation_markers_in_both_chat_modes(
         assert ESCALATION_SYSTEM_INSTRUCTION in str(llm.calls[0][0].content)
 
         # chat_messages stores clean answer without marker
-        hist = client.get("/v1/conversations/conv_l2?user_id=u_l2")
+        hist = client.get(
+            "/v1/conversations/conv_l2?user_id=u_l2",
+            headers={"X-Visitor-Token": data["session_token"]},
+        )
         assert hist.status_code == 200
         assistant_msg = hist.json()["messages"][1]["content"]
         assert "[ESCALATE" not in assistant_msg
@@ -532,10 +538,12 @@ def test_bot_continues_answering_normally_after_escalation(
         assert r1.json()["escalated"] is True
         assert r1.json()["escalation_reason"] == REASON_HUMAN_REQUEST
         assert len(llm.calls) == 0
+        vtok = r1.json()["session_token"]
 
         # Turn 2: Same conversation continues normally via LLM
         r2 = client.post(
             "/v1/chat",
+            headers={"X-Visitor-Token": vtok},
             json={
                 "user_id": "u_flow",
                 "conversation_id": "conv_flow",
@@ -550,7 +558,10 @@ def test_bot_continues_answering_normally_after_escalation(
 
         # Turn 3: Layer 2 escalation in same conversation (different conversation? no, let's check cooldown=0 or new conv)
         # Here cooldown=30 so Sheet won't duplicate, let's check history has 4 messages cleanly
-        hist = client.get("/v1/conversations/conv_flow?user_id=u_flow")
+        hist = client.get(
+            "/v1/conversations/conv_flow?user_id=u_flow",
+            headers={"X-Visitor-Token": vtok},
+        )
         assert hist.status_code == 200
         assert [m["role"] for m in hist.json()["messages"]] == [
             "user",
@@ -747,7 +758,7 @@ def test_google_sheet_creation_headers_messenger_channel_and_failure_resilience(
             "/v1/chat",
             json={
                 "user_id": "u_fail",
-                "conversation_id": "fb:999",
+                "conversation_id": "conv_fail",
                 "question": "Sản phẩm bị hỏng rồi",
             },
         )
@@ -759,6 +770,6 @@ def test_google_sheet_creation_headers_messenger_channel_and_failure_resilience(
 
         rows = app.state.db.list_support_escalations("dtfood")
         assert len(rows) == 1
-        assert rows[0]["channel"] == "Messenger"
+        assert rows[0]["channel"] == "API"
         assert rows[0]["sheet_synced"] is False
         assert "Google API 503" in rows[0]["sheet_error"]

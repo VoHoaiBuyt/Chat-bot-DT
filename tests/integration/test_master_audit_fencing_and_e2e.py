@@ -293,6 +293,7 @@ def test_tool_registry_strict_validation_and_confirm_blocks_unregistered_tool(ma
         )
         r = client.post(
             "/v1/chat",
+            headers={"Authorization": "Bearer key-dtfood"},
             json={"user_id": "u_pre", "conversation_id": "c_pre", "question": "Xác nhận đặt đơn"},
         )
         assert r.status_code == 200
@@ -381,9 +382,11 @@ def test_live_runtime_7_tho_promo_guardrail_blocks_wrong_llm_math_and_recovers_m
             valid_to="2099-12-31",
         )
 
+        auth_headers = {"Authorization": "Bearer key-dtfood"}
         # Turn 1: asks "tôi mua 7 thố yến thì tổng sẽ nhận được bao nhiêu"
         r1 = client.post(
             "/v1/chat",
+            headers=auth_headers,
             json={"user_id": "u_315", "conversation_id": "c_315", "question": "tôi mua 7 thố yến thì tổng sẽ nhận được bao nhiêu"},
         )
         assert r1.status_code == 200
@@ -396,10 +399,12 @@ def test_live_runtime_7_tho_promo_guardrail_blocks_wrong_llm_math_and_recovers_m
         # Multi-turn where Turn 1 specifies 7 thố, Turn 2 clarifies "thố yến tươi đó" without repeating "7"
         client.post(
             "/v1/chat",
+            headers=auth_headers,
             json={"user_id": "u_319", "conversation_id": "c_319", "question": "tôi mua 7 thố sản phẩm chưa rõ loại"},
         )
         r3 = client.post(
             "/v1/chat",
+            headers=auth_headers,
             json={"user_id": "u_319", "conversation_id": "c_319", "question": "thố yến tươi đó"},
         )
         assert r3.status_code == 200
@@ -458,8 +463,9 @@ def test_live_order_slot_filling_rural_address_and_dt8_not_hijacked_by_product_u
             aliases=["hộp quà không đường"],
         )
 
+        auth_headers = {"Authorization": "Bearer key-dtfood"}
         # Turn 1: "bán 7 thố yến" -> locks DTNest - Yến tươi thố 800g (qty=7) in OrderDraft
-        assert client.post("/v1/chat", json={"user_id": "u_m", "conversation_id": "c_m", "question": "bán 7 thố yến"}).status_code == 200
+        assert client.post("/v1/chat", headers=auth_headers, json={"user_id": "u_m", "conversation_id": "c_m", "question": "bán 7 thố yến"}).status_code == 200
         d1 = app.state.order_draft_service.get_draft("dtfood", "u_m", "c_m")
         assert d1 is not None and d1["payload"]["product_name"] == "DTNest - Yến tươi thố 800g"
         assert d1["payload"]["quantity"] == 7
@@ -470,6 +476,7 @@ def test_live_order_slot_filling_rural_address_and_dt8_not_hijacked_by_product_u
         # Turn 2: "Lê Hải sdt 0978654312 Thôn Tân sơn xa Tan Định, Khánh Hòa chuyen khoan nha em"
         r2 = client.post(
             "/v1/chat",
+            headers=auth_headers,
             json={"user_id": "u_m", "conversation_id": "c_m", "question": "Lê Hải sdt 0978654312 Thôn Tân sơn xa Tan Định, Khánh Hòa chuyen khoan nha em"},
         )
         assert r2.status_code == 200
@@ -482,7 +489,7 @@ def test_live_order_slot_filling_rural_address_and_dt8_not_hijacked_by_product_u
 
         # Turn 3 & 4: "đường DT8" and "ý anh là Đường DT8 để giao hàng á em" MUST NOT trigger product disambiguation!
         for follow in ("đường DT8", "ý anh là Đường DT8 để giao hàng á em"):
-            rf = client.post("/v1/chat", json={"user_id": "u_m", "conversation_id": "c_m", "question": follow})
+            rf = client.post("/v1/chat", headers=auth_headers, json={"user_id": "u_m", "conversation_id": "c_m", "question": follow})
             assert rf.status_code == 200
             ans = rf.json()["answer"]
             assert "Hộp quà" not in ans
@@ -544,12 +551,14 @@ def test_bare_rural_address_missing_zero_phone_and_slot_preservation(make_settin
             valid_to="2099-12-31",
         )
 
+        auth_headers = {"Authorization": "Bearer key-dtfood"}
         # Turn 1: lock product & qty
-        assert client.post("/v1/chat", json={"user_id": "u_r", "conversation_id": "c_r", "question": "bán 7 thố yến"}).status_code == 200
+        assert client.post("/v1/chat", headers=auth_headers, json={"user_id": "u_r", "conversation_id": "c_r", "question": "bán 7 thố yến"}).status_code == 200
 
         # Turn 2: bare rural address + leading customer name without Thôn/Xã/sdt/commas
         r2 = client.post(
             "/v1/chat",
+            headers=auth_headers,
             json={"user_id": "u_r", "conversation_id": "c_r", "question": "Lê Hải Tân Sơn Tân Định Khánh Hòa"},
         )
         assert r2.status_code == 200
@@ -562,6 +571,7 @@ def test_bare_rural_address_missing_zero_phone_and_slot_preservation(make_settin
         # Turn 3: valid phone + COD completes all 6 slots while preserving name & bare address
         r3 = client.post(
             "/v1/chat",
+            headers=auth_headers,
             json={"user_id": "u_r", "conversation_id": "c_r", "question": "0789653412 COD"},
         )
         assert r3.status_code == 200
@@ -573,9 +583,10 @@ def test_bare_rural_address_missing_zero_phone_and_slot_preservation(make_settin
         assert d3["address"] == "Tân Sơn Tân Định Khánh Hòa"
 
         # Turn 4 (new conv): 9-digit phone missing leading 0 + COD -> captures COD & flags missing 0 cleanly
-        assert client.post("/v1/chat", json={"user_id": "u_r2", "conversation_id": "c_r2", "question": "bán 7 thố yến"}).status_code == 200
+        assert client.post("/v1/chat", headers=auth_headers, json={"user_id": "u_r2", "conversation_id": "c_r2", "question": "bán 7 thố yến"}).status_code == 200
         r4 = client.post(
             "/v1/chat",
+            headers=auth_headers,
             json={"user_id": "u_r2", "conversation_id": "c_r2", "question": "789653412 COD"},
         )
         assert r4.status_code == 200

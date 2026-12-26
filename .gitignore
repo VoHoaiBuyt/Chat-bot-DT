@@ -18,3 +18,6 @@ credentials.json
 storage/
 faiss_index/
 /data/
+
+# Local security test files
+tests/integration/test_phase1_api_security.py

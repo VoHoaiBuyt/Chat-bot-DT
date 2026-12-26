@@ -129,7 +129,10 @@ class Settings(BaseSettings):
     app_api_keys: str = ""
     app_api_key: str = ""
     default_team_id: str = "dtfood"
-    require_auth_for_chat: bool = False
+    require_auth_for_chat: bool = True
+    allow_default_widget_fallback: bool = False
+    visitor_session_secret: str = ""
+    visitor_session_ttl_seconds: int = 2_592_000
 
     groq_api_key: str = ""
     groq_model: str = "qwen/qwen3.8-27b"
@@ -202,6 +205,7 @@ class Settings(BaseSettings):
     page_access_token: str = ""
     verify_token: str = ""
     messenger_app_secret: str = ""
+    messenger_webhook_max_age_seconds: int = 300
     messenger_app_id: str = ""
     staff_messenger_psids: str = ""
     messenger_queue_backend: str = "sqlite"
@@ -327,6 +331,20 @@ class Settings(BaseSettings):
         raise ValueError(
             f"Invalid KEEPALIVE_ENABLED value {value!r}; expected auto, true, or false."
         )
+
+    @field_validator("visitor_session_ttl_seconds")
+    @classmethod
+    def validate_visitor_session_ttl_seconds(cls, value: int) -> int:
+        if value < 60:
+            raise ValueError("VISITOR_SESSION_TTL_SECONDS must be >= 60.")
+        return value
+
+    @field_validator("messenger_webhook_max_age_seconds")
+    @classmethod
+    def validate_messenger_webhook_max_age_seconds(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("MESSENGER_WEBHOOK_MAX_AGE_SECONDS must be >= 0.")
+        return value
 
     @field_validator("keepalive_interval_seconds")
     @classmethod
@@ -460,6 +478,10 @@ class Settings(BaseSettings):
                 self.db_path = url_db_path
 
         env_name = self.app_env.strip().lower()
+        if env_name == "production" and self.allow_default_widget_fallback:
+            raise ValueError(
+                "ALLOW_DEFAULT_WIDGET_FALLBACK cannot be enabled when APP_ENV='production'."
+            )
         if env_name != "test":
             if self.messenger_sync_drain_in_test:
                 raise ValueError(

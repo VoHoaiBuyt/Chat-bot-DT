@@ -272,6 +272,7 @@ class ChatResponse(BaseModel):
     handoff_id: str | None = None
     handoff_status: str | None = None
     handoff_taken_over: bool = False
+    session_token: str | None = None
 
 
 class ConversationMessage(BaseModel):

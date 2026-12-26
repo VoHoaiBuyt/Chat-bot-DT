@@ -71,12 +71,14 @@ def test_google_sheet_order_tool_validates_address_and_records_payment_method(
     creds.write_text("{}", encoding="utf-8")
 
     appended_rows: list[list[object]] = []
+    append_options: list[str | None] = []
 
     class FakeWorksheet:
         title = "DonHang"
 
         def append_row(self, row, value_input_option=None):
             appended_rows.append(list(row))
+            append_options.append(value_input_option)
 
     class FakeSpreadsheet:
         def worksheet(self, name: str):
@@ -472,8 +474,11 @@ def test_history_ttl_filters_expired_turns_from_llm_but_keeps_api_history(
         ttl_msgs = db.get_recent_messages("dtfood", "u_ttl", "c_ttl", limit=10, max_age_hours=6.0)
         assert [m["content"] for m in ttl_msgs] == ["TIN_NHAN_MOI_CON_HAN"]
 
-        # History endpoint without TTL still returns all 3 messages
-        hist = c.get("/v1/conversations/c_ttl?user_id=u_ttl")
+        # History endpoint without TTL still returns all 3 messages (authenticated team request)
+        hist = c.get(
+            "/v1/conversations/c_ttl?user_id=u_ttl",
+            headers={"Authorization": "Bearer key-dtfood"},
+        )
         assert hist.status_code == 200
         assert len(hist.json()["messages"]) == 3
 
@@ -481,6 +486,7 @@ def test_history_ttl_filters_expired_turns_from_llm_but_keeps_api_history(
         calls_before = len(fake_llm.calls)
         resp = c.post(
             "/v1/chat",
+            headers={"Authorization": "Bearer key-dtfood"},
             json={"user_id": "u_ttl", "conversation_id": "c_ttl", "question": "Hạt điều giá bao nhiêu?"},
         )
         assert resp.status_code == 200
@@ -697,6 +703,7 @@ def test_rest_chat_welcome_message_only_on_first_turn(
 
         r2 = c.post(
             "/v1/chat",
+            headers={"X-Visitor-Token": r1.json()["session_token"]},
             json={"user_id": "u_rest", "conversation_id": "c_rest", "question": "Cho tôi đặt 1 hộp"},
         )
         assert r2.status_code == 200
@@ -783,6 +790,7 @@ def test_degenerate_greeting_reply_retries_and_sanitizes_broken_history(
 
         resp = c.post(
             "/v1/chat",
+            headers={"Authorization": "Bearer key-dtfood"},
             json={
                 "user_id": "u_echo",
                 "conversation_id": "c_echo",
@@ -815,12 +823,14 @@ def test_order_confirmation_forces_google_sheet_write_and_filters_stale_errors(
     creds = tmp_path / "creds.json"
     creds.write_text("{}", encoding="utf-8")
     appended_rows: list[list[object]] = []
+    append_options: list[str | None] = []
 
     class FakeWorksheet:
         title = "DonHang"
 
         def append_row(self, row, value_input_option=None):
             appended_rows.append(list(row))
+            append_options.append(value_input_option)
 
     class FakeSpreadsheet:
         def worksheet(self, name: str):
@@ -923,15 +933,17 @@ def test_order_confirmation_forces_google_sheet_write_and_filters_stale_errors(
         # 1. Confirm order -> forces create_order_in_sheet with tool_choice="required" and writes to sheet
         resp = c.post(
             "/v1/chat",
+            headers={"Authorization": "Bearer key-dtfood"},
             json={"user_id": "u_order", "conversation_id": "c_order", "question": "xác nhận"},
         )
         assert resp.status_code == 200
         assert llm.bound_tool_choice == "required"
         assert "create_order_in_sheet" in llm.bound_tool_names
         assert len(appended_rows) == 1
+        assert append_options == ["RAW"]
         assert appended_rows[0][1:8] == [
             "Lê Hải",
-            "'0399181878",
+            "0399181878",
             "Thôn Tân Sơn, xã Tân Định, Khánh Hòa",
             "Yến tươi thố 800g",
             6,
@@ -956,6 +968,7 @@ def test_order_confirmation_forces_google_sheet_write_and_filters_stale_errors(
         )
         err_resp = c.post(
             "/v1/chat",
+            headers={"Authorization": "Bearer key-dtfood"},
             json={"user_id": "u_order", "conversation_id": "c_order_err", "question": "ok"},
         )
         assert err_resp.status_code == 200

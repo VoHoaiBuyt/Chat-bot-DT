@@ -21,7 +21,7 @@ def _create_widget(
         "subtitle": "Hỗ trợ trực tuyến",
         "primary_color": "#0F766E",
         "position": "bottom-right",
-        "allowed_origins": [],
+        "allowed_origins": ["*"],
         "quick_replies": ["Sản phẩm nổi bật", "Phí giao hàng"],
         "support_contacts": {
             "hotline": "0909123456",
@@ -210,16 +210,16 @@ def test_widget_key_privilege_isolation(
 
 
 def test_widget_origin_allowlist_enforcement(client: TestClient) -> None:
-    # 1. Empty allowlist -> allows any origin or missing Origin/Referer
+    # 1. Empty allowlist -> fail-closed (403) regardless of Origin/Referer
     w_empty = _create_widget(client, headers=TEAM_A_BEARER, allowed_origins=[])
     k_empty = w_empty["widget_key"]
-    assert client.get("/v1/widget/config", headers={"X-Widget-Key": k_empty}).status_code == 200
+    assert client.get("/v1/widget/config", headers={"X-Widget-Key": k_empty}).status_code == 403
     assert (
         client.get(
             "/v1/widget/config",
             headers={"X-Widget-Key": k_empty, "Origin": "https://any-site.example"},
         ).status_code
-        == 200
+        == 403
     )
 
     # 2. Wildcard '*' -> allows any origin or missing Origin/Referer
@@ -324,36 +324,65 @@ def test_widget_origin_allowlist_enforcement(client: TestClient) -> None:
 def test_widget_default_fallback_mode_and_require_auth(
     make_settings, fake_embeddings, fake_llm
 ) -> None:
-    # REQUIRE_AUTH_FOR_CHAT=false -> omitted or "default" works with DEFAULT_TEAM_ID
-    open_app = create_app(
+    # Default allow_default_widget_fallback=False -> omitted or "default" returns 401 even when require_auth_for_chat=False
+    closed_default_app = create_app(
         settings=make_settings(require_auth_for_chat=False, default_team_id="dtfood"),
         embeddings=fake_embeddings,
         llm=fake_llm,
     )
-    with TestClient(open_app) as c:
+    with TestClient(closed_default_app) as c:
         for params in [{}, {"widget_key": "default"}]:
+            assert c.get("/v1/widget/config", params=params).status_code == 401
+            assert (
+                c.post("/v1/widget/chat", params=params, json={"question": "Xin chào"}).status_code
+                == 401
+            )
+            assert (
+                c.get("/v1/widget/conversations/conv_def", params=params).status_code == 401
+            )
+
+    # Explicit non-production opt-in: allow_default_widget_fallback=True + require_auth_for_chat=False
+    open_app = create_app(
+        settings=make_settings(
+            require_auth_for_chat=False,
+            allow_default_widget_fallback=True,
+            default_team_id="dtfood",
+        ),
+        embeddings=fake_embeddings,
+        llm=fake_llm,
+    )
+    with TestClient(open_app) as c:
+        for idx, params in enumerate([{}, {"widget_key": "default"}]):
             cfg = c.get("/v1/widget/config", params=params)
             assert cfg.status_code == 200
             assert "welcome_message" in cfg.json()
 
+            conv_id = f"conv_def_{idx}"
             chat = c.post(
                 "/v1/widget/chat",
                 params=params,
-                json={"user_id": "vis_1", "conversation_id": "conv_def", "question": "Xin chào"},
+                json={"user_id": "vis_1", "conversation_id": conv_id, "question": "Xin chào"},
             )
             assert chat.status_code == 200
             assert chat.json()["team_id"] == "dtfood"
+            visitor_token = chat.json()["session_token"]
+            assert visitor_token
 
             hist = c.get(
-                "/v1/widget/conversations/conv_def",
+                f"/v1/widget/conversations/{conv_id}",
                 params={**params, "user_id": "vis_1"},
+                headers={"X-Visitor-Token": visitor_token},
             )
             assert hist.status_code == 200
             assert hist.json()["team_id"] == "dtfood"
 
-    # REQUIRE_AUTH_FOR_CHAT=true -> omitted or "default" returns 401
+    # REQUIRE_AUTH_FOR_CHAT=true -> omitted or "default" returns 401 even if fallback flag set
     strict_app = create_app(
-        settings=make_settings(require_auth_for_chat=True, default_team_id="dtfood"),
+        settings=make_settings(
+            require_auth_for_chat=True,
+            allow_default_widget_fallback=True,
+            default_team_id="dtfood",
+        ),
         embeddings=fake_embeddings,
         llm=fake_llm,
     )
@@ -464,11 +493,14 @@ def test_public_widget_chat_history_escalation_and_rate_limit(
         assert d1["escalated"] is False
         assert d1["escalation_reason"] is None
         assert d1["handoff_id"] is None
+        visitor_token = d1["session_token"]
+        assert visitor_token
 
         # 2. Direct human request triggers escalation fields
         r2 = c.post(
             "/v1/widget/chat",
             params={"widget_key": w_key},
+            headers={"X-Visitor-Token": visitor_token},
             json={
                 "user_id": "visitor_1",
                 "conversation_id": "w_conv_1",
@@ -485,7 +517,7 @@ def test_public_widget_chat_history_escalation_and_rate_limit(
         # 3. 3rd message within minute exceeds visitor rate limit (2/min) -> 429
         r3 = c.post(
             "/v1/widget/chat",
-            headers={"X-Widget-Key": w_key},
+            headers={"X-Widget-Key": w_key, "X-Visitor-Token": visitor_token},
             json={
                 "user_id": "visitor_1",
                 "conversation_id": "w_conv_1",
@@ -498,6 +530,7 @@ def test_public_widget_chat_history_escalation_and_rate_limit(
         hist = c.get(
             "/v1/widget/conversations/w_conv_1",
             params={"user_id": "visitor_1", "widget_key": w_key},
+            headers={"X-Visitor-Token": visitor_token},
         )
         assert hist.status_code == 200
         h_data = hist.json()

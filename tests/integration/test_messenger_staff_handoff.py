@@ -344,19 +344,18 @@ def test_handoff_anti_spam_throttling_and_hourly_rate_limit(
         u, c = "u_spam", "fb:u_spam"
         # 4 consecutive human requests: 1st creates ticket + alerts staff,
         # 2nd sends short reminder + logs 1 note_added, 3rd & 4th are silently throttled on fb:
-        r1 = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Cho tôi gặp nhân viên"})
-        r2 = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Cho gặp nhân viên đi"})
-        r3 = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Alo gặp nhân viên"})
-        r4 = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Gặp nhân viên nhanh"})
+        r1 = app.state.chat_service.chat("dtfood", u, c, "Cho tôi gặp nhân viên")
+        r2 = app.state.chat_service.chat("dtfood", u, c, "Cho gặp nhân viên đi")
+        r3 = app.state.chat_service.chat("dtfood", u, c, "Alo gặp nhân viên")
+        r4 = app.state.chat_service.chat("dtfood", u, c, "Gặp nhân viên nhanh")
 
-        assert r1.status_code == 200 and r2.status_code == 200 and r3.status_code == 200 and r4.status_code == 200
-        ho_id = r1.json()["handoff_id"]
-        assert ho_id and r2.json()["handoff_id"] == ho_id
-        assert r3.json()["handoff_id"] == ho_id and r4.json()["handoff_id"] == ho_id
-        assert r1.json()["answer"]
-        assert "vẫn đang được chuyển" in r2.json()["answer"]
-        assert r3.json()["answer"] == ""
-        assert r4.json()["answer"] == ""
+        ho_id = r1.handoff_id
+        assert ho_id and r2.handoff_id == ho_id
+        assert r3.handoff_id == ho_id and r4.handoff_id == ho_id
+        assert r1.answer
+        assert "vẫn đang được chuyển" in r2.answer
+        assert r3.answer == ""
+        assert r4.answer == ""
 
         # Exactly 1 Google Sheet call, 1 Messenger staff alert, and at most 1 note_added event
         assert len(sheet_calls) == 1
@@ -367,20 +366,21 @@ def test_handoff_anti_spam_throttling_and_hourly_rate_limit(
 
         # Create -> Cancel -> Create loop capped at handoff_max_per_hour=2
         app.state.handoff_service.close_handoff("dtfood", ho_id, closed_by="user", reason="cancel", actor_role="user")
-        r_second_ticket = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Cho gặp nhân viên lại"})
-        ho_id_2 = r_second_ticket.json()["handoff_id"]
+        r_second_ticket = app.state.chat_service.chat("dtfood", u, c, "Cho gặp nhân viên lại")
+        ho_id_2 = r_second_ticket.handoff_id
         assert ho_id_2 and ho_id_2 != ho_id
 
         app.state.handoff_service.close_handoff("dtfood", ho_id_2, closed_by="user", reason="cancel", actor_role="user")
-        r_third_blocked = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Cho gặp nhân viên nữa"})
-        assert "gửi nhiều yêu cầu hỗ trợ" in r_third_blocked.json()["answer"]
+        r_third_blocked = app.state.chat_service.chat("dtfood", u, c, "Cho gặp nhân viên nữa")
+        assert "gửi nhiều yêu cầu hỗ trợ" in r_third_blocked.answer
         assert len(app.state.handoff_service.get_customer_handoffs("dtfood", u, conversation_id=c)) == 2
         assert len(sent_payloads) == 1  # No extra staff Messenger alert for rate-limited request
 
         # Complaint HANDOFF duplicate reply stays concise and does not re-call record_escalation
+        auth_headers = {"Authorization": "Bearer key-dtfood"}
         u2, c2 = "u_cmp", "api:u_cmp"
-        rc1 = client.post("/v1/chat", json={"user_id": u2, "conversation_id": c2, "question": "Đơn hàng của mình bị vỡ 2 hũ quên quay clip"})
-        rc2 = client.post("/v1/chat", json={"user_id": u2, "conversation_id": c2, "question": "Đơn hàng bị vỡ 2 hũ, đổi liền đi"})
+        rc1 = client.post("/v1/chat", headers=auth_headers, json={"user_id": u2, "conversation_id": c2, "question": "Đơn hàng của mình bị vỡ 2 hũ quên quay clip"})
+        rc2 = client.post("/v1/chat", headers=auth_headers, json={"user_id": u2, "conversation_id": c2, "question": "Đơn hàng bị vỡ 2 hũ, đổi liền đi"})
         assert rc1.status_code == 200 and rc2.status_code == 200
         assert rc1.json()["handoff_id"] == rc2.json()["handoff_id"]
         assert "vẫn đang được chuyển" in rc2.json()["answer"]
@@ -492,11 +492,8 @@ def test_order_approval_staff_messenger_notification_and_commands(
                 "Anh/chị xác nhận đặt đơn giúp em nhé?"
             ),
         )
-        r_confirm = client.post(
-            "/v1/chat",
-            json={"user_id": "cust_ord_1", "conversation_id": "fb:cust_ord_1", "question": "ok chốt đơn"},
-        )
-        assert r_confirm.status_code == 200
+        r_confirm = app.state.chat_service.chat("dtfood", "cust_ord_1", "fb:cust_ord_1", "ok chốt đơn")
+        assert r_confirm is not None
 
         pending_orders = app.state.order_service.list_orders_with_outbox("dtfood", status="pending_approval")
         assert len(pending_orders) == 1
@@ -660,12 +657,14 @@ def test_multi_address_order_sequential_guide_and_gift_list_handoff(
     llm = FakeToolCallingChatModel()
     app = create_app(settings=settings, embeddings=fake_embeddings, llm=llm)
     with TestClient(app) as client:
+        auth_headers = {"Authorization": "Bearer key-dtfood"}
         # 1. Two addresses in 1 message -> sequential guide (0 LLM call, no handoff, no draft)
         r_seq = client.post(
             "/v1/chat",
+            headers=auth_headers,
             json={
                 "user_id": "u_ma_seq",
-                "conversation_id": "fb:u_ma_seq",
+                "conversation_id": "api:u_ma_seq",
                 "question": "Chốt giúp mình 2 hộp quà giao về 12 Trần Phú Nha Trang cho mẹ và giao về 45 Nguyễn Huệ Q1 TP.HCM cho sếp",
             },
         )
@@ -675,14 +674,15 @@ def test_multi_address_order_sequential_guide_and_gift_list_handoff(
         assert j_seq["handoff_id"] is None
         assert "Đơn 1" in j_seq["answer"]
         assert len(llm.calls) == 0
-        assert app.state.order_draft_service.get_draft("dtfood", "u_ma_seq", "fb:u_ma_seq") is None
+        assert app.state.order_draft_service.get_draft("dtfood", "u_ma_seq", "api:u_ma_seq") is None
 
         # 2. Gift list / 5 addresses -> HANDOFF (1 ticket, 1 staff Messenger alert, hidden HO-... in customer reply)
         r_ho = client.post(
             "/v1/chat",
+            headers=auth_headers,
             json={
                 "user_id": "u_ma_list",
-                "conversation_id": "fb:u_ma_list",
+                "conversation_id": "api:u_ma_list",
                 "question": "Mình muốn đặt quà Tết biếu đối tác giao theo danh sách 5 địa chỉ khác nhau",
             },
         )
@@ -742,9 +742,10 @@ def test_sensitive_bank_transfer_handoff_never_leaks_account_number(
     with TestClient(app) as client:
         resp = client.post(
             "/v1/chat",
+            headers={"Authorization": "Bearer key-dtfood"},
             json={
                 "user_id": "u_bank_q",
-                "conversation_id": "fb:u_bank_q",
+                "conversation_id": "api:u_bank_q",
                 "question": "Cho mình xin số tài khoản ngân hàng để chuyển khoản",
             },
         )

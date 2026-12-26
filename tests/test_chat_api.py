@@ -69,10 +69,12 @@ def test_chat_multi_turn_persistence_and_history_endpoint(
     )
     assert r1.status_code == 200
     a1 = r1.json()["answer"]
+    vtok = r1.json()["session_token"]
 
     calls_before_turn2 = len(fake_llm.calls)
     r2 = client.post(
         "/v1/chat",
+        headers={"X-Visitor-Token": vtok},
         json={"user_id": "u_hist", "conversation_id": conv_id, "question": "Cho tôi đặt 2 hộp"},
     )
     assert r2.status_code == 200
@@ -88,7 +90,10 @@ def test_chat_multi_turn_persistence_and_history_endpoint(
     assert ("AIMessage", a1) in human_and_ai
     assert human_and_ai[-1] == ("HumanMessage", "Cho tôi đặt 2 hộp")
 
-    hist_resp = client.get(f"/v1/conversations/{conv_id}?user_id=u_hist")
+    hist_resp = client.get(
+        f"/v1/conversations/{conv_id}?user_id=u_hist",
+        headers={"X-Visitor-Token": vtok},
+    )
     assert hist_resp.status_code == 200
     hist = hist_resp.json()
     assert hist["team_id"] == "dtfood"
@@ -278,6 +283,7 @@ def test_chat_direct_rag_injection_without_tool_calling(
         )
         assert r1.status_code == 200
         d1 = r1.json()
+        vtok = d1["session_token"]
         assert len(d1["sources"]) >= 1
         assert fake_llm.bound_tool_names == []
         assert len(fake_llm.calls) == 1
@@ -290,6 +296,7 @@ def test_chat_direct_rag_injection_without_tool_calling(
 
         r2 = c.post(
             "/v1/chat",
+            headers={"X-Visitor-Token": vtok},
             json={
                 "user_id": "u_direct",
                 "conversation_id": "c_direct",
@@ -311,7 +318,10 @@ def test_chat_direct_rag_injection_without_tool_calling(
             ("HumanMessage", "Giao hàng miễn phí từ đơn bao nhiêu?"),
         ]
 
-        hist = c.get("/v1/conversations/c_direct?user_id=u_direct")
+        hist = c.get(
+            "/v1/conversations/c_direct?user_id=u_direct",
+            headers={"X-Visitor-Token": vtok},
+        )
         assert hist.status_code == 200
         assert [m["role"] for m in hist.json()["messages"]] == [
             "user",
@@ -370,7 +380,10 @@ def test_chat_agent_error_falls_back_to_direct_rag(
         assert "Hạt điều rang muối Bình Phước" in str(llm.calls[0][0].content)
         assert "Answer for 'Hạt điều giá bao nhiêu?'" in data["answer"]
 
-        hist = c.get("/v1/conversations/c_fallback?user_id=u_fallback")
+        hist = c.get(
+            "/v1/conversations/c_fallback?user_id=u_fallback",
+            headers={"X-Visitor-Token": data["session_token"]},
+        )
         assert hist.status_code == 200
         assert [m["role"] for m in hist.json()["messages"]] == ["user", "assistant"]
 
@@ -455,6 +468,7 @@ def test_chat_self_intro_only_on_first_turn_or_identity_question(
         )
         assert r1.status_code == 200
         a1 = r1.json()["answer"]
+        vtok = r1.json()["session_token"]
         assert "Dạ, em là trợ lý AI của Siêu Thị DT" in a1
         assert "ĐẦU TIÊN" in str(llm.calls[0][0].content)
 
@@ -462,6 +476,7 @@ def test_chat_self_intro_only_on_first_turn_or_identity_question(
         calls_before_turn2 = len(llm.calls)
         r2 = c.post(
             "/v1/chat",
+            headers={"X-Visitor-Token": vtok},
             json={
                 "user_id": "u_intro",
                 "conversation_id": "conv-intro-1",
@@ -477,6 +492,7 @@ def test_chat_self_intro_only_on_first_turn_or_identity_question(
         # Turn 3 in same conversation asking identity -> keeps intro
         r3 = c.post(
             "/v1/chat",
+            headers={"X-Visitor-Token": vtok},
             json={
                 "user_id": "u_intro",
                 "conversation_id": "conv-intro-1",
@@ -503,7 +519,10 @@ def test_chat_self_intro_only_on_first_turn_or_identity_question(
         assert "Dạ, em là trợ lý AI của Siêu Thị DT" in a4
 
         # Saved history in conv-intro-1 reflects stripped turn-2 answer
-        hist = c.get("/v1/conversations/conv-intro-1?user_id=u_intro")
+        hist = c.get(
+            "/v1/conversations/conv-intro-1?user_id=u_intro",
+            headers={"X-Visitor-Token": vtok},
+        )
         assert hist.status_code == 200
         assistant_msgs = [m["content"] for m in hist.json()["messages"] if m["role"] == "assistant"]
         assert assistant_msgs == [a1, a2, a3]

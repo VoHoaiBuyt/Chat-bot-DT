@@ -99,9 +99,11 @@ class MessengerDispatcher:
 
         response = post_fn(
             GRAPH_MESSAGES_URL,
-            params={"access_token": self.settings.page_access_token},
             json=payload,
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.settings.page_access_token}",
+            },
             timeout=15,
         )
         if response.status_code != 200:

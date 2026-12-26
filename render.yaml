@@ -11,7 +11,11 @@ services:
       - key: DEFAULT_TEAM_ID
         value: dtfood
       - key: REQUIRE_AUTH_FOR_CHAT
+        value: "true"
+      - key: ALLOW_DEFAULT_WIDGET_FALLBACK
         value: "false"
+      - key: VISITOR_SESSION_SECRET
+        generateValue: true
       - key: APP_API_KEYS
         sync: false
       - key: LLM_PROVIDER
