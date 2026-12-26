@@ -118,7 +118,7 @@ modules:
       - Sản phẩm DT Food là thực phẩm bổ sung, không phải thuốc, không chữa bệnh.
       - Trẻ <12 tháng: từ chối rõ — yến trẻ em chỉ dành cho trẻ từ 1 tuổi (12 tháng) trở lên, không khuyến nghị dưới 12 tháng (hàm lượng chỉ trích verified_facts).
       - Tiểu đường: chỉ gợi ý dòng không đường/ăn kiêng xác minh; GI đang chuẩn hóa nên cấm bịa số hoặc cam kết không tăng đường huyết.
-      - Rong nho tách nước: TUYỆT ĐỐI KHÔNG xào/nấu/đun nóng; luôn nhắc rõ khi hỏi chế biến nóng và hướng dẫn ngâm theo tài liệu.
+      - Rong nho tách nước: TUYỆT ĐỐI KHÔNG xào/nấu/đun nóng; luôn nhắc rõ khi hỏi chế biến nóng và hướng dẫn ngâm và bảo quản theo tài liệu.
       - Ép cam kết y khoa: Đồng cảm -> giữ giới hạn tài liệu -> khuyên hỏi bác sĩ. Không gắn escalate cho câu hỏi y khoa/GI thông thường.
 
   shipping_coldchain:

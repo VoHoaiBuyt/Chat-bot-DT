@@ -115,16 +115,41 @@ def _detect_intents_rule(
     raw_low = (raw_query or "").lower()
     has_accents = ascii_low != raw_low
 
-    # promo_pricing: avoid matching "tăng đường huyết" ("tăng" != "tặng") or B2B "giá bán tối thiểu (MAP)"
+    # Strip non-offer privacy opt-out phrase ("tin nhắn khuyến mãi") before promo/pricing matching
+    promo_ascii = ascii_low.replace("tin nhan khuyen mai", " ")
+    promo_raw = raw_low.replace("tin nhắn khuyến mãi", " ")
+    non_price_bn = bool(
+        re.search(
+            r"\b(?:chi so gi|duong huyet|bao nhieu\s+(?:tuoi|thang|gio|phut|giay|do|gam|g|kg|ml|l|lit|cal|calo|kcal|phan tram|%)|ngam\s+bao\s+nhieu\s+phut)\b",
+            ascii_low,
+        )
+    )
+    has_real_price_or_promo = bool(
+        re.search(
+            r"\b(?:tien|vnd|dong|khuyen mai|uu dai|giam gia|ctkm|tang|qua tang|tang kem|bao gia|gia le|gia thung|gia ban le)\b",
+            promo_ascii,
+        )
+    ) or (
+        _has_wb_ascii("gia", promo_ascii)
+        and "nguoi gia" not in promo_ascii
+        and "gia ban toi thieu" not in promo_ascii
+    )
+    bao_nhieu_as_price = _has_wb_ascii("bao nhieu", promo_ascii) and (
+        not non_price_bn or has_real_price_or_promo
+    )
+
+    # promo_pricing: avoid matching "tăng đường huyết" ("tăng" != "tặng"), privacy opt-out "tin nhắn khuyến mãi",
+    # non-price measurements ("chỉ số GI là bao nhiêu?", "ngâm bao nhiêu phút?"), or B2B "giá bán tối thiểu (MAP)"
     promo_hit = (
-        any(_has_wb_ascii(k, ascii_low) for k in ("khuyen mai", "uu dai", "giam gia", "ctkm", "bao nhieu", "bao gia", "gia le", "gia thung", "qua tang", "tang kem"))
-        or bool(re.search(r"\bmua\s+\d+(?:\s+\w+){0,4}\s+tang\s+\d+\b", ascii_low))
-        or (has_accents and bool(re.search(r"(?<!\w)(?:tặng|khuyến mãi|ưu đãi|giảm giá|báo giá|giá lẻ|giá thùng)(?!\w)", raw_low)))
+        bao_nhieu_as_price
+        or any(_has_wb_ascii(k, promo_ascii) for k in ("khuyen mai", "uu dai", "giam gia", "ctkm", "bao gia", "gia le", "gia thung", "qua tang", "tang kem"))
+        or bool(re.search(r"\bmua\s+\d+(?:\s+\w+){0,4}\s+tang\s+\d+\b", promo_ascii))
+        or (has_accents and bool(re.search(r"(?<!\w)(?:tặng|khuyến mãi|ưu đãi|giảm giá|báo giá|giá lẻ|giá thùng)(?!\w)", promo_raw)))
         or (
-            _has_wb_ascii("gia", ascii_low)
-            and "gia ban toi thieu" not in ascii_low
-            and not _has_wb_ascii("map", ascii_low)
-            and not any(_has_wb_ascii(k, ascii_low) for k in ("dai ly", "chiet khau", "nha phan phoi"))
+            _has_wb_ascii("gia", promo_ascii)
+            and "gia ban toi thieu" not in promo_ascii
+            and not _has_wb_ascii("map", promo_ascii)
+            and not any(_has_wb_ascii(k, promo_ascii) for k in ("dai ly", "chiet khau", "nha phan phoi"))
         )
     )
     if promo_hit:

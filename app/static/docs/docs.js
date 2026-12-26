@@ -41,9 +41,9 @@
     position: "bottom-right",
     avatar_url: "https://sieuthidt.vn/assets/bot-avatar.png",
     welcome_message:
-      "Xin chào! Em là trợ lý AI của Siêu Thị DT. Anh/chị cần tư vấn sản phẩm nào ạ?",
+      "Xin chào! Em là trợ lý AI của DT Food. Anh/chị cần tư vấn sản phẩm nào ạ?",
     teaser_text: "Cần tư vấn sản phẩm? Nhắn em ngay nhé!",
-    placeholder: "Nhập câu hỏi của bạn...",
+    placeholder: "Nhập câu hỏi của anh/chị...",
     allowed_origins: ["https://sieuthidt.vn"],
     quick_replies: ["Tư vấn sản phẩm", "Kiểm tra đơn hàng"],
     show_sources: false,

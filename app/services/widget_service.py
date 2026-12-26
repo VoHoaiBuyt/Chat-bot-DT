@@ -46,6 +46,24 @@ def _parse_json_list(raw: Any) -> list[str]:
     return []
 
 
+def _sanitize_quick_replies(raw: Any) -> list[str]:
+    parsed = _parse_json_list(raw)
+    if not parsed:
+        return []
+    cleaned: list[str] = []
+    had_placeholder = False
+    for item in parsed:
+        text = item.strip()
+        if text.lower() == "string":
+            had_placeholder = True
+            continue
+        if text:
+            cleaned.append(text)
+    if not cleaned and had_placeholder:
+        return list(DEFAULT_WIDGET_QUICK_REPLIES)
+    return cleaned
+
+
 def _parse_support_contacts(raw: Any) -> dict[str, str]:
     defaults = {"hotline": "", "zalo_url": "", "messenger_url": "", "email": ""}
     if not raw or not isinstance(raw, str):
@@ -204,7 +222,7 @@ class WidgetService:
             welcome_message=str(row["welcome_message"]),
             teaser_text=str(row["teaser_text"]),
             placeholder=str(row["placeholder"]),
-            quick_replies=_parse_json_list(row["quick_replies_json"]),
+            quick_replies=_sanitize_quick_replies(row["quick_replies_json"]),
             support_contacts=SupportContacts(**contacts),
             show_sources=bool(row["show_sources"]),
             created_at=str(row["created_at"]),
@@ -223,21 +241,21 @@ class WidgetService:
             "welcome_message": welcome_message,
             "teaser_text": str(row["teaser_text"]),
             "placeholder": str(row["placeholder"]),
-            "quick_replies": _parse_json_list(row["quick_replies_json"]),
+            "quick_replies": _sanitize_quick_replies(row["quick_replies_json"]),
             "support_contacts": _parse_support_contacts(row["support_contacts_json"]),
             "show_sources": bool(row["show_sources"]),
         }
 
     def _default_public_config(self) -> dict[str, Any]:
         return {
-            "title": "Siêu Thị DT",
+            "title": "DT Food",
             "subtitle": "Trợ lý AI hỗ trợ 24/7",
             "primary_color": "#0F766E",
             "position": "bottom-right",
             "avatar_url": "",
             "welcome_message": self.settings.first_time_greeting_text,
             "teaser_text": "Cần tư vấn sản phẩm? Nhắn em ngay nhé!",
-            "placeholder": "Nhập câu hỏi của bạn...",
+            "placeholder": "Nhập câu hỏi của anh/chị...",
             "quick_replies": list(DEFAULT_WIDGET_QUICK_REPLIES),
             "support_contacts": {
                 "hotline": "",

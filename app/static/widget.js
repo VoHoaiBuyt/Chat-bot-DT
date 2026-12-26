@@ -12,15 +12,15 @@
   var capturedScript = document.currentScript;
 
   var DEFAULTS = {
-    title: "Siêu Thị DT",
+    title: "DT Food",
     subtitle: "Trợ lý AI hỗ trợ 24/7",
     primary_color: "#0F766E",
     position: "bottom-right",
     avatar_url: "",
     welcome_message:
-      "Dạ em chào anh/chị ạ! Em là Trợ lý AI của Siêu Thị DT, rất vui được hỗ trợ anh/chị. Anh/chị đang cần tư vấn sản phẩm hay thông tin gì ạ?",
+      "Dạ em chào anh/chị ạ! Em là Trợ lý AI của DT Food, rất vui được hỗ trợ anh/chị. Anh/chị đang cần tư vấn sản phẩm hay thông tin gì ạ?",
     teaser_text: "Cần tư vấn sản phẩm? Nhắn em ngay nhé!",
-    placeholder: "Nhập câu hỏi của bạn...",
+    placeholder: "Nhập câu hỏi của anh/chị...",
     quick_replies: [
       "Tư vấn sản phẩm nổi bật",
       "Chính sách giao hàng & phí ship",
@@ -185,13 +185,21 @@
       return DEFAULTS.quick_replies.slice();
     }
     var out = [];
+    var hadPlaceholder = false;
     for (var i = 0; i < list.length && out.length < 8; i += 1) {
       if (typeof list[i] === "string") {
         var s = list[i].trim();
+        if (s.toLowerCase() === "string") {
+          hadPlaceholder = true;
+          continue;
+        }
         if (s) {
           out.push(s.slice(0, 120));
         }
       }
+    }
+    if (out.length === 0 && list.length > 0 && hadPlaceholder) {
+      return DEFAULTS.quick_replies.slice();
     }
     return out;
   }
@@ -1295,7 +1303,7 @@
       titleRow.className = "dt-handoff-title";
       titleRow.appendChild(createSvgIcon("headset"));
       var titleText = document.createElement("span");
-      titleText.textContent = "Đã kết nối tới nhân viên hỗ trợ";
+      titleText.textContent = "Đã gửi yêu cầu hỗ trợ tới nhân viên";
       titleRow.appendChild(titleText);
       els.handoff.appendChild(titleRow);
 
@@ -1331,7 +1339,7 @@
       } else {
         var note = document.createElement("div");
         note.textContent =
-          "Nhân viên tư vấn đã nhận thông tin và sẽ liên hệ hỗ trợ bạn trong thời gian sớm nhất.";
+          "Yêu cầu đã được ghi nhận. Nhân viên DT Food sẽ sớm kiểm tra và liên hệ hỗ trợ anh/chị ạ.";
         els.handoff.appendChild(note);
       }
 
@@ -1571,6 +1579,15 @@
         headers: buildHeaders(state.widgetKey, false, session.session_token)
       })
         .then(function (res) {
+          if (res.status === 401 || res.status === 403) {
+            if (!state.destroyed && state.sessionEpoch === epoch) {
+              session.conversation_id = generateId("wconv");
+              session.session_token = "";
+              session.has_conversation = false;
+              saveSession(state.apiBase, state.widgetKey, session);
+            }
+            return null;
+          }
           if (!res.ok) {
             return null;
           }
@@ -1669,6 +1686,7 @@
         }
       }
 
+      var hadPriorSession = Boolean(session.has_conversation || session.session_token);
       session.has_conversation = true;
       saveSession(state.apiBase, state.widgetKey, session);
 
@@ -1690,9 +1708,50 @@
       })
         .then(function (res) {
           if (!res.ok) {
+            if (
+              (res.status === 401 || res.status === 403) &&
+              !opts._retriedAuth &&
+              hadPriorSession
+            ) {
+              return res
+                .json()
+                .catch(function () {
+                  return {};
+                })
+                .then(function (body) {
+                  var detail =
+                    body && typeof body.detail === "string" ? body.detail.trim() : "";
+                  var fatalDetails = [
+                    "Widget is disabled",
+                    "Origin not allowed for this widget",
+                    "Widget key required"
+                  ];
+                  if (fatalDetails.indexOf(detail) === -1) {
+                    if (state.destroyed || state.sessionEpoch !== epoch) {
+                      return { __dtSkip: true };
+                    }
+                    session.conversation_id = generateId("wconv");
+                    session.session_token = "";
+                    session.has_conversation = false;
+                    saveSession(state.apiBase, state.widgetKey, session);
+                    hideTypingIndicator();
+                    state.isSending = false;
+                    updateComposerState();
+                    return {
+                      __dtAuthRetry: true,
+                      result: sendMessage(text, { isRetry: true, _retriedAuth: true })
+                    };
+                  }
+                  var fatalErrMsg =
+                    "Không thể gửi tin nhắn lúc này (mã lỗi " + res.status + ").";
+                  var fatalErr = new Error(fatalErrMsg);
+                  fatalErr.userMessage = fatalErrMsg;
+                  throw fatalErr;
+                });
+            }
             var errMsg =
               res.status === 429
-                ? "Bạn gửi hơi nhanh, vui lòng đợi một chút rồi thử lại."
+                ? "Anh/chị gửi hơi nhanh, vui lòng đợi một chút rồi thử lại ạ."
                 : "Không thể gửi tin nhắn lúc này (mã lỗi " + res.status + ").";
             var err = new Error(errMsg);
             err.userMessage = errMsg;
@@ -1701,6 +1760,12 @@
           return res.json();
         })
         .then(function (data) {
+          if (data && data.__dtAuthRetry) {
+            return data.result;
+          }
+          if (data && data.__dtSkip) {
+            return null;
+          }
           if (state.destroyed || state.sessionEpoch !== epoch) {
             return null;
           }
@@ -1717,9 +1782,23 @@
             appendMessageBubble("assistant", data.answer, data.sources);
           }
 
-          if (data && data.escalated) {
-            state.escalated = true;
-            renderHandoffBanner();
+          if (data) {
+            var handoffStatus =
+              typeof data.handoff_status === "string"
+                ? data.handoff_status.trim().toLowerCase()
+                : "";
+            if (
+              handoffStatus === "closed" ||
+              handoffStatus === "cancelled" ||
+              handoffStatus === "resolved" ||
+              (data.escalated === false && state.escalated && Boolean(handoffStatus))
+            ) {
+              state.escalated = false;
+              renderHandoffBanner();
+            } else if (data.escalated) {
+              state.escalated = true;
+              renderHandoffBanner();
+            }
           }
 
           if (!state.isOpen) {

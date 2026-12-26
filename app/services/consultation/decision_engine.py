@@ -54,6 +54,13 @@ class DecisionResult:
 class ResponseDecisionEngine:
     """Deterministic consultation decision engine enforcing DT Food anti-fabrication rules."""
 
+    _RONG_NHO_USAGE_WARNING = (
+        "Về rong nho tách nước Okinawa: TUYỆT ĐỐI KHÔNG xào/nấu nóng; "
+        "ngâm nước sạch 3 phút cho rong nở đều, rửa lại 2–3 lần nước sạch để giảm mặn, "
+        "sau đó ngâm nước đá lạnh 2–3 phút ăn trực tiếp (kèm xốt mè rang, salad, sushi). "
+        "Bảo quản 6 tháng nơi khô ráo thoáng mát hoặc 12 tháng ngăn mát tủ lạnh 0–4°C."
+    )
+
     _HANDOFF_HUMAN_MARKERS = (
         "gap nhan vien", "noi chuyen voi nhan vien", "noi chuyen voi tu van vien",
         "gap tu van vien", "cho gap nguoi", "ket noi nhan vien",
@@ -140,6 +147,13 @@ class ResponseDecisionEngine:
     @staticmethod
     def _wb(pattern: str, ascii_text: str) -> bool:
         return bool(re.search(rf"(?<![a-z0-9]){re.escape(pattern)}(?![a-z0-9])", ascii_text))
+
+    @classmethod
+    def _is_rong_nho_cooking_query(cls, query: str) -> bool:
+        q_ascii = strip_vietnamese_accents(query or "").lower()
+        return "rong nho" in q_ascii and any(
+            cls._wb(k, q_ascii) for k in ("xao", "nau", "dun", "che bien", "luoc", "chien")
+        )
 
     @classmethod
     def _detect_query_needs(cls, query: str) -> dict[str, bool]:
@@ -1116,12 +1130,25 @@ class ResponseDecisionEngine:
                 gen_facts = [str(d.page_content)[:1200] for d in docs[:3]] + quoted_fact_lines
                 if should_attach_freeship:
                     gen_facts.append(freeship_policy_fact)
+                if self._is_rong_nho_cooking_query(query):
+                    gen_facts.insert(0, self._RONG_NHO_USAGE_WARNING)
                 return DecisionResult(
                     decision="ANSWER",
                     reason="policy_grounded_in_rag" if (needs["wants_policy"] or needs["wants_wholesale"] or needs["wants_bank_transfer"]) else "consultation_grounded_in_rag",
                     confidence=0.82,
                     verified_facts=gen_facts,
                     source_refs=doc_sources,
+                    source_conflict_types=conflict_types,
+                )
+
+            if self._is_rong_nho_cooking_query(query):
+                return DecisionResult(
+                    decision="ANSWER",
+                    reason="rong_nho_usage_safety_warning",
+                    confidence=0.92,
+                    verified_facts=[self._RONG_NHO_USAGE_WARNING] + quoted_fact_lines,
+                    source_refs=doc_sources,
+                    controlled_fallback_reply=f"Dạ {self._RONG_NHO_USAGE_WARNING}",
                     source_conflict_types=conflict_types,
                 )
 
@@ -1490,6 +1517,12 @@ class ResponseDecisionEngine:
 
             if should_attach_freeship and freeship_policy_fact not in facts:
                 facts.append(freeship_policy_fact)
+            if self._is_rong_nho_cooking_query(query) and self._RONG_NHO_USAGE_WARNING not in facts:
+                facts.append(self._RONG_NHO_USAGE_WARNING)
+                if calc_fallback_reply:
+                    calc_fallback_reply = f"{calc_fallback_reply} {self._RONG_NHO_USAGE_WARNING}"
+                else:
+                    calc_fallback_reply = f"Dạ {self._RONG_NHO_USAGE_WARNING}"
 
             if missing:
                 return DecisionResult(
@@ -1590,14 +1623,18 @@ class ResponseDecisionEngine:
         if is_under_12m:
             msg = (
                 f"Dạ các dòng yến trẻ em của {pol.brand_display_name} chỉ phù hợp cho trẻ từ 1 tuổi (12 tháng) trở lên; "
-                "ngưỡng sử dụng cho trẻ dưới 12 tháng hiện đang chuẩn hóa nên em chưa thể khuyến nghị sản phẩm cho bé ạ. "
+                "KHÔNG khuyến nghị sử dụng cho trẻ dưới 12 tháng tuổi ạ. "
                 f"Anh/chị vui lòng tham khảo ý kiến bác sĩ nhi khoa hoặc liên hệ CSKH {pol.inspection_privacy_hotline} để được hỗ trợ thêm nhé ạ."
             )
+            under_12m_facts = [msg]
+            if "rong nho" in strip_vietnamese_accents(query or "").lower():
+                msg = f"{msg}\n\n{self._RONG_NHO_USAGE_WARNING}"
+                under_12m_facts.append(self._RONG_NHO_USAGE_WARNING)
             return DecisionResult(
                 decision="ANSWER",
                 reason="under_12m_safety_guard",
                 confidence=0.95,
-                verified_facts=[msg] + quoted_fact_lines,
+                verified_facts=under_12m_facts + quoted_fact_lines,
                 source_refs=doc_sources,
                 controlled_fallback_reply=msg,
                 source_conflict_types=conflict_types,
