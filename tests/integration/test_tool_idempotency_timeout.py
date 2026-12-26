@@ -141,6 +141,7 @@ def test_direct_rag_toggle_off_vs_on(make_settings, fake_embeddings, tmp_path) -
 
         res_order = c_on.post(
             "/v1/chat",
+            headers={"Authorization": "Bearer key-dtfood"},
             json={"user_id": "u2", "conversation_id": "c_on", "question": "Đặt 2 hộp giao Quận 1, SĐT 0912345678"},
         )
         assert res_order.status_code == 200

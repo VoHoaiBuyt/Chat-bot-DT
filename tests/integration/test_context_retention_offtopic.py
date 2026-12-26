@@ -53,7 +53,11 @@ def test_context_survives_multiple_off_topic_turns_without_false_match(
             "Bạn có thể giải thích SQL JOIN không?",
             "Tôi thích game chiến thuật.",
         ):
-            r = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": q})
+            r = client.post(
+                "/v1/chat",
+                headers={"Authorization": "Bearer key-dtfood"},
+                json={"user_id": u, "conversation_id": c, "question": q},
+            )
             assert r.status_code == 200
 
         ctx = app.state.context_manager.get_context("dtfood", u, c)

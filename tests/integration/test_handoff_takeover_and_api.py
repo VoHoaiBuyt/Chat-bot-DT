@@ -33,21 +33,22 @@ def test_handoff_takeover_pauses_ai_and_fences_mid_flight(
         llm=llm,
     )
     with TestClient(app) as client:
-        u, c = "u_ho1", "fb:u_ho1"
+        dt_headers = {"X-API-Key": "key-dt"}
+        u, c = "u_ho1", "api:u_ho1"
         # Save an open OrderDraft to verify takeover never drops it
         OrderDraftService(app.state.db).merge_slots(
             "dtfood", u, c, {"product_id": "P1", "product_name": "DTNest - Yến tươi thố 800g", "quantity": 2, "unit_price": 1_200_000}
         )
 
         # 1. Request human staff -> pending_agent
-        r1 = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Tôi muốn gặp nhân viên tư vấn."})
+        r1 = client.post("/v1/chat", headers=dt_headers, json={"user_id": u, "conversation_id": c, "question": "Tôi muốn gặp nhân viên tư vấn."})
         assert r1.status_code == 200
         ho_id = r1.json()["handoff_id"]
         assert ho_id and ho_id.startswith("HO-")
 
         # 2. While pending_agent, AI still answers & keeps draft intact
         calls_before = len(llm.calls)
-        r_pending = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Yến tươi giá bao nhiêu?"})
+        r_pending = client.post("/v1/chat", headers=dt_headers, json={"user_id": u, "conversation_id": c, "question": "Yến tươi giá bao nhiêu?"})
         assert r_pending.status_code == 200
         assert r_pending.json()["handoff_taken_over"] is False
         assert r_pending.json()["answer"] != ""
@@ -62,8 +63,8 @@ def test_handoff_takeover_pauses_ai_and_fences_mid_flight(
 
         # 4. While accepted, AI MUST NOT call LLM or return an AI answer; user message IS persisted
         calls_accepted = len(llm.calls)
-        r_acc1 = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Alo anh nhân viên ơi"})
-        r_acc2 = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Em muốn lấy 2 thố"})
+        r_acc1 = client.post("/v1/chat", headers=dt_headers, json={"user_id": u, "conversation_id": c, "question": "Alo anh nhân viên ơi"})
+        r_acc2 = client.post("/v1/chat", headers=dt_headers, json={"user_id": u, "conversation_id": c, "question": "Em muốn lấy 2 thố"})
         assert r_acc1.status_code == 200 and r_acc2.status_code == 200
         assert r_acc1.json()["handoff_taken_over"] is True
         assert r_acc1.json()["answer"] == ""
@@ -81,12 +82,12 @@ def test_handoff_takeover_pauses_ai_and_fences_mid_flight(
                 app.state.handoff_service.accept_handoff("dtfood", ho_id2, staff_id="staff_race")
                 return ChatResult(generations=[ChatGeneration(message=AIMessage(content="AI reply should be suppressed"))])
 
-        u2, c2 = "u_ho2", "fb:u_ho2"
-        r2_req = client.post("/v1/chat", json={"user_id": u2, "conversation_id": c2, "question": "Cho tôi gặp nhân viên"})
+        u2, c2 = "u_ho2", "api:u_ho2"
+        r2_req = client.post("/v1/chat", headers=dt_headers, json={"user_id": u2, "conversation_id": c2, "question": "Cho tôi gặp nhân viên"})
         ho_id2 = r2_req.json()["handoff_id"]
         app.state.chat_service.llm = _MidFlightAcceptLLM()
         app.state.chat_service._cached_router = None
-        r2_race = client.post("/v1/chat", json={"user_id": u2, "conversation_id": c2, "question": "Hỏi nhanh khi vừa bấm nhận"})
+        r2_race = client.post("/v1/chat", headers=dt_headers, json={"user_id": u2, "conversation_id": c2, "question": "Hỏi nhanh khi vừa bấm nhận"})
         assert r2_race.status_code == 200
         assert r2_race.json()["handoff_taken_over"] is True
         assert r2_race.json()["answer"] == ""
@@ -98,7 +99,7 @@ def test_handoff_takeover_pauses_ai_and_fences_mid_flight(
         assert c_err is None and closed["status"] == "closed"
         app.state.chat_service.llm = llm
         app.state.chat_service._cached_router = None
-        r_after = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Cảm ơn shop nhé"})
+        r_after = client.post("/v1/chat", headers=dt_headers, json={"user_id": u, "conversation_id": c, "question": "Cảm ơn shop nhé"})
         assert r_after.status_code == 200
         assert r_after.json()["handoff_taken_over"] is False
         assert r_after.json()["answer"] != ""
@@ -142,7 +143,7 @@ def test_handoff_management_rest_api_auth_isolation_and_staff_messages(
         # Unauthenticated requests rejected
         assert client.get("/v1/handoffs").status_code == 401
 
-        r = client.post("/v1/chat", json={"user_id": "u_api", "conversation_id": "fb:u_api", "question": "Tôi muốn gặp nhân viên"})
+        r = client.post("/v1/chat", headers=dt_headers, json={"user_id": "u_api", "conversation_id": "api:u_api", "question": "Tôi muốn gặp nhân viên"})
         assert r.status_code == 200
         ho_id = r.json()["handoff_id"]
 

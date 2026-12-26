@@ -158,8 +158,10 @@ def _is_origin_allowed(
     origin_header: str | None,
     referer_header: str | None,
 ) -> bool:
-    """Return True if allowlist is empty, contains '*', or matches Origin/Referer."""
-    if not allowed_origins or "*" in allowed_origins:
+    """Return True only when allowlist contains '*' or matches Origin/Referer (fail-closed if empty)."""
+    if not allowed_origins:
+        return False
+    if "*" in allowed_origins:
         return True
     req_origin = _extract_request_origin(origin_header, referer_header)
     if req_origin is None:
@@ -461,12 +463,16 @@ class WidgetService:
         """Resolve widget key & origin policy into ``(team_id, public_config, resolved_key)``."""
         cleaned_key = (widget_key or "").strip()
         if not cleaned_key or cleaned_key == "default":
-            if self.settings.require_auth_for_chat:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Widget key required",
-                )
-            return self.settings.default_team_id, self._default_public_config(), "default"
+            if (
+                self.settings.allow_default_widget_fallback
+                and not self.settings.require_auth_for_chat
+                and self.settings.app_env.strip().lower() != "production"
+            ):
+                return self.settings.default_team_id, self._default_public_config(), "default"
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Widget key required",
+            )
 
         with self.db._lock:
             conn = self.db._connect()

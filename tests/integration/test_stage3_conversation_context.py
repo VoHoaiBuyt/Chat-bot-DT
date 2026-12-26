@@ -105,25 +105,26 @@ def test_chat_service_product_understanding_and_context_integration(
         cm: ConversationContextManager = c.app.state.context_manager
         _seed_structured_catalog(cat)
 
+        auth_headers = {"Authorization": "Bearer key-dtfood"}
         # A. Fresh nest ambiguity -> raw clarification
-        r_a1 = c.post("/v1/chat", json={"user_id": "ua", "conversation_id": "ca", "question": "Có bán yến tươi không?"})
+        r_a1 = c.post("/v1/chat", headers=auth_headers, json={"user_id": "ua", "conversation_id": "ca", "question": "Có bán yến tươi không?"})
         assert r_a1.status_code == 200
         assert cm.get_context("dtfood", "ua", "ca")["last_interaction_state"] == "ambiguous"
 
-        r_a2 = c.post("/v1/chat", json={"user_id": "ua", "conversation_id": "ca", "question": "Yến tươi thô ấy."})
+        r_a2 = c.post("/v1/chat", headers=auth_headers, json={"user_id": "ua", "conversation_id": "ca", "question": "Yến tươi thô ấy."})
         assert r_a2.status_code == 200
         assert cm.get_context("dtfood", "ua", "ca")["last_interaction_state"] == "not_found_in_verified_catalog"
         assert "TUYỆT ĐỐI KHÔNG tự kết luận công ty không kinh doanh" in str(llm.calls[-1][0].content)
 
         # B. Follow-up reference: "Có loại thố không?" -> "Loại đó giá bao nhiêu?"
-        r_b1 = c.post("/v1/chat", json={"user_id": "ub", "conversation_id": "cb", "question": "Có loại thố không?"})
+        r_b1 = c.post("/v1/chat", headers=auth_headers, json={"user_id": "ub", "conversation_id": "cb", "question": "Có loại thố không?"})
         assert r_b1.status_code == 200
         ctx_b1 = cm.get_context("dtfood", "ub", "cb")
         assert ctx_b1["last_interaction_state"] == "matched"
         bowl_id = ctx_b1["selected_product_id"]
         assert bowl_id
 
-        r_b2 = c.post("/v1/chat", json={"user_id": "ub", "conversation_id": "cb", "question": "Loại đó giá bao nhiêu?"})
+        r_b2 = c.post("/v1/chat", headers=auth_headers, json={"user_id": "ub", "conversation_id": "cb", "question": "Loại đó giá bao nhiêu?"})
         assert r_b2.status_code == 200
         sys_b2 = str(llm.calls[-1][0].content)
         assert "DT-YT800" in sys_b2
@@ -131,14 +132,14 @@ def test_chat_service_product_understanding_and_context_integration(
         assert "LƯU Ý XÁC MINH" in sys_b2  # Pending conflict is surfaced, never ignored!
 
         # C. Topic shift: bowl -> rong nho
-        r_c = c.post("/v1/chat", json={"user_id": "ub", "conversation_id": "cb", "question": "Còn rong nho thì sao?"})
+        r_c = c.post("/v1/chat", headers=auth_headers, json={"user_id": "ub", "conversation_id": "cb", "question": "Còn rong nho thì sao?"})
         assert r_c.status_code == 200
         ctx_c = cm.get_context("dtfood", "ub", "cb")
         assert ctx_c["selected_product_id"] != bowl_id
         assert "Rong nho" in ctx_c["current_topic"]
 
         # D. Missing context -> asks clarification
-        r_d = c.post("/v1/chat", json={"user_id": "ud", "conversation_id": "cd", "question": "Loại lúc nãy bao nhiêu tiền?"})
+        r_d = c.post("/v1/chat", headers=auth_headers, json={"user_id": "ud", "conversation_id": "cd", "question": "Loại lúc nãy bao nhiêu tiền?"})
         assert r_d.status_code == 200
         assert cm.get_context("dtfood", "ud", "cd")["last_interaction_state"] == "missing_context"
 

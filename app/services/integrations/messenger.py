@@ -51,17 +51,40 @@ def _send_direct_messenger_reply(
     try:
         requests.post(
             GRAPH_MESSAGES_URL,
-            params={"access_token": token},
             json={
                 "messaging_type": "RESPONSE",
                 "recipient": {"id": recipient_id},
                 "message": {"text": text},
             },
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {token}",
+            },
             timeout=10,
         )
     except Exception:
         logger.warning("Failed sending direct Messenger reply to %s", recipient_id, exc_info=True)
+
+
+def _claim_webhook_event_once(
+    db: Any,
+    *,
+    team_id: str,
+    kind: str,
+    conversation_id: str,
+    event_mid: str,
+) -> str | None:
+    """Atomically claim a webhook event (echo or staff command) once to prevent replay attacks."""
+    if db is None or not event_mid:
+        return None
+    idem_key = f"msg_{kind}:{team_id.strip()}:{event_mid}"
+    claimed, _ = db.claim_tool_execution(
+        idem_key,
+        team_id=team_id,
+        conversation_id=conversation_id,
+        tool_name=f"messenger_{kind}",
+    )
+    return idem_key if claimed else None
 
 
 def _handle_page_inbox_echo(
@@ -383,10 +406,12 @@ def create_messenger_router(
     )
     async def verify_webhook(request: Request) -> Response:
         params = request.query_params
+        provided_token = (params.get("hub.verify_token") or "").encode("utf-8")
+        expected_token = settings.verify_token.encode("utf-8")
         if (
             settings.verify_token
             and params.get("hub.mode") == "subscribe"
-            and params.get("hub.verify_token") == settings.verify_token
+            and hmac.compare_digest(provided_token, expected_token)
         ):
             return Response(content=params.get("hub.challenge", ""), media_type="text/plain")
         raise HTTPException(status_code=403, detail="Verification token mismatch")
@@ -403,6 +428,11 @@ def create_messenger_router(
     )
     async def handle_messages(request: Request) -> Response:
         raw_body = await request.body()
+        if not app_secret and settings.app_env.strip().lower() != "test":
+            raise HTTPException(
+                status_code=503,
+                detail="Messenger webhook signature verification is not configured",
+            )
         if app_secret:
             sig_header = request.headers.get("X-Hub-Signature-256", "").strip()
             expected_sig = "sha256=" + hmac.new(
@@ -434,11 +464,13 @@ def create_messenger_router(
         order_service = getattr(request.app.state, "order_service", None) or getattr(
             chat_service, "order_service", None
         )
+        db = getattr(request.app.state, "db", None)
         if queue_store is None:
             raise HTTPException(status_code=503, detail="Messenger queue not initialized")
 
         team_id = settings.default_team_id
         staff_psids = _parse_staff_psids(settings.staff_messenger_psids)
+        max_age_seconds = max(0, int(getattr(settings, "messenger_webhook_max_age_seconds", 300)))
         enqueued_any = False
 
         for entry in body.get("entry", []):
@@ -448,16 +480,59 @@ def create_messenger_router(
                 if not message:
                     continue
 
+                raw_ts = messaging_event.get("timestamp")
+                try:
+                    meta_ts = int(raw_ts) if raw_ts is not None else int(time.time() * 1000)
+                except (TypeError, ValueError):
+                    meta_ts = int(time.time() * 1000)
+
+                if max_age_seconds > 0 and raw_ts is not None:
+                    ts_sec = meta_ts / 1000.0 if abs(meta_ts) > 10**11 else float(meta_ts)
+                    if abs(time.time() - ts_sec) > max_age_seconds:
+                        logger.warning(
+                            "Skipping stale Messenger webhook event (meta_ts=%s, max_age_seconds=%s)",
+                            meta_ts,
+                            max_age_seconds,
+                        )
+                        continue
+
                 if message.get("is_echo"):
-                    _handle_page_inbox_echo(
-                        settings=settings,
-                        handoff_service=handoff_service,
-                        dispatcher=dispatcher,
-                        staff_psids=staff_psids,
-                        team_id=team_id,
-                        messaging_event=messaging_event,
-                        message=message,
+                    recipient_id = str(messaging_event.get("recipient", {}).get("id") or "").strip()
+                    echo_text = str(message.get("text") or "").strip()
+                    echo_mid = str(message.get("mid") or "").strip() or (
+                        "auto-"
+                        + hashlib.sha256(
+                            f"echo:{recipient_id}:{meta_ts}:{echo_text}".encode("utf-8")
+                        ).hexdigest()[:24]
                     )
+                    echo_key: str | None = None
+                    if db is not None:
+                        echo_key = _claim_webhook_event_once(
+                            db,
+                            team_id=team_id,
+                            kind="echo",
+                            conversation_id=f"fb:{recipient_id}",
+                            event_mid=echo_mid,
+                        )
+                        if echo_key is None:
+                            logger.info("Skipping replayed Messenger echo mid=%s", echo_mid)
+                            continue
+                    try:
+                        _handle_page_inbox_echo(
+                            settings=settings,
+                            handoff_service=handoff_service,
+                            dispatcher=dispatcher,
+                            staff_psids=staff_psids,
+                            team_id=team_id,
+                            messaging_event=messaging_event,
+                            message=message,
+                        )
+                        if db is not None and echo_key is not None:
+                            db.complete_tool_execution(echo_key, status="completed", result_json="ok")
+                    except Exception as exc:
+                        if db is not None and echo_key is not None:
+                            db.complete_tool_execution(echo_key, status="failed", error_text=str(exc))
+                        raise
                     continue
 
                 sender_id = messaging_event.get("sender", {}).get("id")
@@ -470,6 +545,13 @@ def create_messenger_router(
                 if not message_text and not has_attachment:
                     continue
 
+                mid = str(message.get("mid") or "").strip()
+                if not mid:
+                    # Fallback deterministic mid if Meta event omitted mid
+                    mid = "auto-" + hashlib.sha256(
+                        f"{sender_id}:{meta_ts}:{message_text}".encode("utf-8")
+                    ).hexdigest()[:24]
+
                 # Utility command '/id' to help owner/staff easily get their Messenger PSID
                 if message_text.lower() == "/id":
                     _send_direct_messenger_reply(
@@ -481,29 +563,43 @@ def create_messenger_router(
                     continue
 
                 # Staff slash commands (/ds, /nhan, /tl, /dong, /don, /duyet, /huy_don) from configured STAFF_MESSENGER_PSIDS
-                if str(sender_id) in staff_psids and _handle_staff_messenger_command(
-                    settings=settings,
-                    handoff_service=handoff_service,
-                    order_service=order_service,
-                    dispatcher=dispatcher,
-                    team_id=team_id,
-                    staff_psid=str(sender_id),
-                    text=message_text,
-                ):
-                    continue
-
-                raw_ts = messaging_event.get("timestamp")
-                try:
-                    meta_ts = int(raw_ts) if raw_ts is not None else int(time.time() * 1000)
-                except (TypeError, ValueError):
-                    meta_ts = int(time.time() * 1000)
-
-                mid = str(message.get("mid") or "").strip()
-                if not mid:
-                    # Fallback deterministic mid if Meta event omitted mid
-                    mid = "auto-" + hashlib.sha256(
-                        f"{sender_id}:{meta_ts}:{message_text}".encode("utf-8")
-                    ).hexdigest()[:24]
+                if str(sender_id) in staff_psids:
+                    cmd_token = message_text.split(maxsplit=1)[0].lower() if message_text.startswith("/") else ""
+                    if cmd_token in {"/ds", "/nhan", "/tl", "/dong", "/don", "/duyet", "/huy_don"}:
+                        staff_key: str | None = None
+                        if db is not None:
+                            staff_key = _claim_webhook_event_once(
+                                db,
+                                team_id=team_id,
+                                kind="staff",
+                                conversation_id=f"fb:{sender_id}",
+                                event_mid=mid,
+                            )
+                            if staff_key is None:
+                                logger.info("Skipping replayed Messenger staff command mid=%s", mid)
+                                continue
+                        try:
+                            handled = _handle_staff_messenger_command(
+                                settings=settings,
+                                handoff_service=handoff_service,
+                                order_service=order_service,
+                                dispatcher=dispatcher,
+                                team_id=team_id,
+                                staff_psid=str(sender_id),
+                                text=message_text,
+                            )
+                            if db is not None and staff_key is not None:
+                                db.complete_tool_execution(
+                                    staff_key,
+                                    status="completed",
+                                    result_json="handled" if handled else "ignored",
+                                )
+                            if handled:
+                                continue
+                        except Exception as exc:
+                            if db is not None and staff_key is not None:
+                                db.complete_tool_execution(staff_key, status="failed", error_text=str(exc))
+                            raise
 
                 inserted, _ = queue_store.enqueue(
                     team_id=team_id,

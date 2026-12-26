@@ -453,6 +453,7 @@
           return {
             user_id: String(parsed.user_id),
             conversation_id: String(parsed.conversation_id),
+            session_token: typeof parsed.session_token === "string" ? parsed.session_token : "",
             has_conversation: parsed.has_conversation !== false,
             teaser_dismissed: Boolean(parsed.teaser_dismissed)
           };
@@ -464,6 +465,7 @@
     var fresh = {
       user_id: generateId("wuser"),
       conversation_id: generateId("wconv"),
+      session_token: "",
       has_conversation: false,
       teaser_dismissed: false
     };
@@ -478,19 +480,23 @@
       JSON.stringify({
         user_id: session.user_id,
         conversation_id: session.conversation_id,
+        session_token: typeof session.session_token === "string" ? session.session_token : "",
         has_conversation: Boolean(session.has_conversation),
         teaser_dismissed: Boolean(session.teaser_dismissed)
       })
     );
   }
 
-  function buildHeaders(widgetKey, hasBody) {
+  function buildHeaders(widgetKey, hasBody, sessionToken) {
     var headers = { Accept: "application/json" };
     if (hasBody) {
       headers["Content-Type"] = "application/json";
     }
     if (widgetKey && widgetKey !== "default") {
       headers["X-Widget-Key"] = widgetKey;
+    }
+    if (sessionToken) {
+      headers["X-Visitor-Token"] = sessionToken;
     }
     return headers;
   }
@@ -1545,7 +1551,7 @@
       if (state.historyLoaded || state.unavailable || !state.shouldRestoreHistory) {
         return Promise.resolve();
       }
-      if (!state.apiBase) {
+      if (!state.apiBase || !session.session_token) {
         return Promise.resolve();
       }
       var epoch = state.sessionEpoch;
@@ -1562,7 +1568,7 @@
 
       return fetch(url, {
         method: "GET",
-        headers: buildHeaders(state.widgetKey, false)
+        headers: buildHeaders(state.widgetKey, false, session.session_token)
       })
         .then(function (res) {
           if (!res.ok) {
@@ -1679,7 +1685,7 @@
 
       return fetch(state.apiBase + "/v1/widget/chat", {
         method: "POST",
-        headers: buildHeaders(state.widgetKey, true),
+        headers: buildHeaders(state.widgetKey, true, session.session_token),
         body: JSON.stringify(payload)
       })
         .then(function (res) {
@@ -1701,6 +1707,11 @@
           hideTypingIndicator();
           state.isSending = false;
           updateComposerState();
+
+          if (data && typeof data.session_token === "string" && data.session_token) {
+            session.session_token = data.session_token;
+            saveSession(state.apiBase, state.widgetKey, session);
+          }
 
           if (data && data.answer) {
             appendMessageBubble("assistant", data.answer, data.sources);
@@ -1798,6 +1809,7 @@
       hideError();
 
       session.conversation_id = generateId("wconv");
+      session.session_token = "";
       session.has_conversation = false;
       saveSession(state.apiBase, state.widgetKey, session);
 

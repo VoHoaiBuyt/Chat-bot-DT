@@ -32,12 +32,13 @@ def test_pending_handoff_dedup_prompt_injection_and_cancel_vs_keep(
         llm=_PromptCaptureLLM(),
     )
     with TestClient(app) as client:
-        u, c = "u_dedup", "fb:u_dedup"
+        auth_headers = {"Authorization": "Bearer key-dtfood"}
+        u, c = "u_dedup", "api:u_dedup"
 
         # TC12: 3 consecutive human requests -> EXACTLY 1 pending_agent handoff reused
-        r1 = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Kết nối tôi với nhân viên đi."})
-        r2 = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Cho tôi nói chuyện với người thật."})
-        r3 = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Tôi cần nhân viên hỗ trợ."})
+        r1 = client.post("/v1/chat", headers=auth_headers, json={"user_id": u, "conversation_id": c, "question": "Kết nối tôi với nhân viên đi."})
+        r2 = client.post("/v1/chat", headers=auth_headers, json={"user_id": u, "conversation_id": c, "question": "Cho tôi nói chuyện với người thật."})
+        r3 = client.post("/v1/chat", headers=auth_headers, json={"user_id": u, "conversation_id": c, "question": "Tôi cần nhân viên hỗ trợ."})
         assert r1.status_code == 200 and r2.status_code == 200 and r3.status_code == 200
         ho_id = r1.json()["handoff_id"]
         assert ho_id is not None and ho_id.startswith("HO-")
@@ -46,19 +47,19 @@ def test_pending_handoff_dedup_prompt_injection_and_cancel_vs_keep(
         assert len(app.state.handoff_service.get_customer_handoffs("dtfood", u, conversation_id=c)) == 1
 
         # BUG-07 / TC13: Pending state injected into prompt with actual HO-... ID
-        r_wait = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Tôi đang chờ đúng không?"})
+        r_wait = client.post("/v1/chat", headers=auth_headers, json={"user_id": u, "conversation_id": c, "question": "Tôi đang chờ đúng không?"})
         assert r_wait.status_code == 200
         assert any("# TRẠNG THÁI CHỜ NHÂN VIÊN" in p and ho_id in p and "pending_agent" in p for p in captured_prompts)
 
         # TC14: Ambiguous cancel asks clarification without closing ticket
-        r_amb = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Thôi không cần nữa."})
+        r_amb = client.post("/v1/chat", headers=auth_headers, json={"user_id": u, "conversation_id": c, "question": "Thôi không cần nữa."})
         assert r_amb.status_code == 200
         assert r_amb.json()["handoff_id"] == ho_id
         assert "HO-" not in r_amb.json()["answer"]
         assert app.state.handoff_service.get_handoff("dtfood", ho_id)["status"] == "pending_agent"
 
         # Keep waiting keeps ticket open
-        r_keep = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Tôi vẫn muốn chờ nhân viên."})
+        r_keep = client.post("/v1/chat", headers=auth_headers, json={"user_id": u, "conversation_id": c, "question": "Tôi vẫn muốn chờ nhân viên."})
         assert r_keep.status_code == 200
         assert app.state.handoff_service.get_handoff("dtfood", ho_id)["status"] == "pending_agent"
 
@@ -66,7 +67,7 @@ def test_pending_handoff_dedup_prompt_injection_and_cancel_vs_keep(
         OrderDraftService(app.state.db).merge_slots(
             "dtfood", u, c, {"product_id": "P1", "product_name": "DTNest - Yến tươi thố 800g", "quantity": 2, "unit_price": 1_200_000}
         )
-        r_cancel = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Thôi không cần nhân viên nữa."})
+        r_cancel = client.post("/v1/chat", headers=auth_headers, json={"user_id": u, "conversation_id": c, "question": "Thôi không cần nhân viên nữa."})
         assert r_cancel.status_code == 200
         assert r_cancel.json()["handoff_status"] == "closed"
         assert app.state.handoff_service.get_handoff("dtfood", ho_id)["status"] == "closed"

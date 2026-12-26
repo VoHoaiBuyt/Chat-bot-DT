@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
+import base64
 import hashlib
+import hmac
+import json
 import secrets
 import threading
 import time
 import uuid
 from typing import Any
+
+from fastapi import HTTPException, status
 
 from app.db import Database, utc_now_iso
 
@@ -154,3 +159,114 @@ class TeamRateLimiter:
                 return False
             q.append(now)
             return True
+
+
+def validate_external_conversation_id(conversation_id: str) -> None:
+    """Reject internal reserved Messenger conversation ID prefixes from external REST/widget clients."""
+    if (conversation_id or "").strip().lower().startswith("fb:"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Conversation ID prefix 'fb:' is reserved for Messenger",
+        )
+
+
+def resolve_visitor_session_secret(settings: Any) -> str:
+    """Resolve signing secret for visitor session tokens without failing on unconfigured test instances."""
+    explicit = str(getattr(settings, "visitor_session_secret", "") or "").strip()
+    if explicit:
+        return explicit
+    seed_parts = [
+        str(getattr(settings, "app_api_keys", "") or "").strip(),
+        str(getattr(settings, "app_api_key", "") or "").strip(),
+        str(getattr(settings, "groq_api_key", "") or "").strip(),
+    ]
+    if any(seed_parts):
+        return hmac.new(
+            b"dt-chatbot-visitor-session-v1",
+            "|".join(seed_parts).encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+    return secrets.token_urlsafe(32)
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(data: str) -> bytes:
+    padding = "=" * ((4 - len(data) % 4) % 4)
+    return base64.urlsafe_b64decode((data + padding).encode("ascii"))
+
+
+class VisitorSessionTokenService:
+    """Issues and verifies HMAC-SHA256 signed visitor session tokens bound to a conversation."""
+
+    def __init__(self, *, secret: str, ttl_seconds: int = 2_592_000) -> None:
+        self._secret = secret.encode("utf-8")
+        self.ttl_seconds = max(60, int(ttl_seconds))
+
+    def issue_token(
+        self,
+        *,
+        team_id: str,
+        user_id: str,
+        conversation_id: str,
+        channel: str,
+        widget_key: str = "",
+    ) -> str:
+        payload = {
+            "v": 1,
+            "tid": team_id,
+            "uid": user_id,
+            "cid": conversation_id,
+            "ch": channel,
+            "wkey": widget_key,
+            "exp": int(time.time()) + self.ttl_seconds,
+        }
+        payload_b64 = _b64url_encode(
+            json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        )
+        sig_b64 = _b64url_encode(
+            hmac.new(self._secret, payload_b64.encode("ascii"), hashlib.sha256).digest()
+        )
+        return f"{payload_b64}.{sig_b64}"
+
+    def verify_token(
+        self,
+        token: str,
+        *,
+        team_id: str,
+        user_id: str,
+        conversation_id: str,
+        channel: str,
+        widget_key: str = "",
+    ) -> bool:
+        if not token or not isinstance(token, str):
+            return False
+        parts = token.strip().split(".")
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            return False
+        payload_b64, sig_b64 = parts
+        try:
+            expected_sig_b64 = _b64url_encode(
+                hmac.new(self._secret, payload_b64.encode("ascii"), hashlib.sha256).digest()
+            )
+            if not hmac.compare_digest(sig_b64, expected_sig_b64):
+                return False
+            payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        except Exception:
+            return False
+        if not isinstance(payload, dict):
+            return False
+        if payload.get("v") != 1:
+            return False
+        exp = payload.get("exp")
+        if not isinstance(exp, int) or isinstance(exp, bool) or exp < int(time.time()):
+            return False
+        return (
+            payload.get("tid") == team_id
+            and payload.get("uid") == user_id
+            and payload.get("cid") == conversation_id
+            and payload.get("ch") == channel
+            and payload.get("wkey") == widget_key
+        )

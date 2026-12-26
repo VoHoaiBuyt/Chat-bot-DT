@@ -27,6 +27,17 @@ from app.services.validators import validate_address, validate_phone_number
 logger = logging.getLogger(__name__)
 
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sanitize_sheet_cell(value: Any) -> str:
+    """Neutralize spreadsheet formula-injection prefixes on untrusted string values."""
+    text = str(value if value is not None else "").strip()
+    if text and text[0] in _FORMULA_PREFIXES:
+        return f"'{text}"
+    return text
+
+
 def _is_retryable_sink_error(exc: BaseException) -> bool:
     msg = str(exc).lower()
     if any(tok in msg for tok in ("401", "403", "404", "invalid", "permission", "worksheetnotfound", "not found")):
@@ -143,18 +154,18 @@ class GoogleSheetOrderSink(OrderSink):
             phone = str(order_payload.get("phone_number", "")).strip()
             row_data = [
                 now_str,
-                str(order_payload.get("customer_name", "")).strip(),
-                f"'{phone}" if not phone.startswith("'") else phone,
-                str(order_payload.get("address", "")).strip(),
-                str(order_payload.get("product_name", "")).strip(),
+                _sanitize_sheet_cell(order_payload.get("customer_name", "")),
+                _sanitize_sheet_cell(phone),
+                _sanitize_sheet_cell(order_payload.get("address", "")),
+                _sanitize_sheet_cell(order_payload.get("product_name", "")),
                 int(order_payload.get("quantity", 1)),
-                str(order_payload.get("total_amount", "")).strip(),
-                str(order_payload.get("payment_method", "")).strip() or "Chưa xác định",
+                _sanitize_sheet_cell(order_payload.get("total_amount", "")),
+                _sanitize_sheet_cell(order_payload.get("payment_method", "")) or "Chưa xác định",
                 "Mới",
             ]
             if order_id:
                 row_data.append(order_id)
-            ws.append_row(row_data, value_input_option="USER_ENTERED")
+            ws.append_row(row_data, value_input_option="RAW")
             return OrderDeliveryResult(success=True, external_ref=order_id or idempotency_key)
         except Exception as exc:
             logger.exception("GoogleSheetOrderSink failed for order=%s", order_id)
@@ -499,12 +510,12 @@ def append_support_request_to_sheet(
         now_str = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
         row_data = [
             now_str,
-            user_id,
-            conversation_id,
-            channel,
-            reason_label,
-            content_and_summary,
-            status,
+            _sanitize_sheet_cell(user_id),
+            _sanitize_sheet_cell(conversation_id),
+            _sanitize_sheet_cell(channel),
+            _sanitize_sheet_cell(reason_label),
+            _sanitize_sheet_cell(content_and_summary),
+            _sanitize_sheet_cell(status),
         ]
         worksheet.append_row(row_data, value_input_option="RAW")
         return (True, "")

@@ -158,6 +158,7 @@ def make_settings(tmp_path: Path, sample_data_dir: Path):
             "seed_on_startup": True,
             "enable_messenger": False,
             "verify_token": "test-verify-token",
+            "messenger_webhook_max_age_seconds": 0,
             "messenger_sync_drain_in_test": True,
             "enable_google_sheet": False,
             "order_sync_dispatch_in_test": True,

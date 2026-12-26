@@ -14,7 +14,11 @@ from fastapi.responses import JSONResponse
 from app.auth import _extract_token, _lookup_team_with_db
 from app.config import Settings, get_settings
 from app.core.logging import install_log_masking
-from app.core.security import TeamRateLimiter
+from app.core.security import (
+    TeamRateLimiter,
+    VisitorSessionTokenService,
+    resolve_visitor_session_secret,
+)
 from app.db import Database
 from app.routers import (
     chat_router,
@@ -164,9 +168,24 @@ def create_app(
         max_requests=resolved_settings.widget_visitor_rate_limit_per_minute,
         window_seconds=60.0,
     )
+    visitor_token_service = VisitorSessionTokenService(
+        secret=resolve_visitor_session_secret(resolved_settings),
+        ttl_seconds=resolved_settings.visitor_session_ttl_seconds,
+    )
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI):
+        app_env = resolved_settings.app_env.strip().lower()
+        if app_env != "test" and resolved_settings.enable_messenger:
+            if not resolved_settings.messenger_app_secret.strip():
+                raise RuntimeError(
+                    "MESSENGER_APP_SECRET is required when ENABLE_MESSENGER=true outside APP_ENV='test'."
+                )
+            if not resolved_settings.verify_token.strip():
+                raise RuntimeError(
+                    "VERIFY_TOKEN is required when ENABLE_MESSENGER=true outside APP_ENV='test'."
+                )
+
         db = Database(resolved_settings.db_path)
         resolved_model_name = resolved_settings.resolved_embedding_model()
         embedding_provider = None
@@ -315,6 +334,7 @@ def create_app(
         fastapi_app.state.rate_limiter = rate_limiter
         fastapi_app.state.widget_service = widget_service
         fastapi_app.state.widget_visitor_rate_limiter = widget_visitor_rate_limiter
+        fastapi_app.state.visitor_token_service = visitor_token_service
         fastapi_app.state.chat_service = chat_service
         fastapi_app.state.messenger_queue_store = messenger_queue_store
         fastapi_app.state.messenger_queue_worker = messenger_queue_worker
@@ -322,7 +342,6 @@ def create_app(
         fastapi_app.state.startup_warmup = startup_warmup
         fastapi_app.state.startup_warmup_done = startup_warmup_done
 
-        app_env = resolved_settings.app_env.strip().lower()
         default_team_id = resolved_settings.default_team_id
 
         def _run_startup_tasks() -> None:
@@ -408,6 +427,7 @@ def create_app(
         lifespan=lifespan,
     )
     fastapi_app.state.settings = resolved_settings
+    fastapi_app.state.visitor_token_service = visitor_token_service
 
     fastapi_app.add_middleware(
         CORSMiddleware,
@@ -415,6 +435,7 @@ def create_app(
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Visitor-Token"],
     )
 
     @fastapi_app.middleware("http")

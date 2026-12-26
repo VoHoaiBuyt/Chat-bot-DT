@@ -85,6 +85,7 @@ def test_tc05_step_by_step_order_strips_field_labels_and_prevents_duplicates(
             valid_to="2099-12-31",
         )
 
+        auth_headers = {"Authorization": "Bearer key-dtfood"}
         u, c = "u_tc05", "c_tc05"
         for q in (
             "Tôi muốn đặt hàng.",
@@ -94,7 +95,7 @@ def test_tc05_step_by_step_order_strips_field_labels_and_prevents_duplicates(
             "Địa chỉ giao hàng 123 Lê Lợi, phường Lộc Thọ, Nha Trang, Khánh Hòa.",
             "Tôi muốn thanh toán khi nhận hàng.",
         ):
-            r = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": q})
+            r = client.post("/v1/chat", headers=auth_headers, json={"user_id": u, "conversation_id": c, "question": q})
             assert r.status_code == 200
 
         dr = app.state.order_draft_service.get_draft("dtfood", u, c)
@@ -108,8 +109,8 @@ def test_tc05_step_by_step_order_strips_field_labels_and_prevents_duplicates(
         assert p["payment_method"] == "COD"
 
         # Confirm twice -> exactly 1 order
-        r_conf1 = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Xác nhận đơn hàng."})
-        r_conf2 = client.post("/v1/chat", json={"user_id": u, "conversation_id": c, "question": "Xác nhận đơn hàng."})
+        r_conf1 = client.post("/v1/chat", headers=auth_headers, json={"user_id": u, "conversation_id": c, "question": "Xác nhận đơn hàng."})
+        r_conf2 = client.post("/v1/chat", headers=auth_headers, json={"user_id": u, "conversation_id": c, "question": "Xác nhận đơn hàng."})
         assert r_conf1.status_code == 200 and r_conf2.status_code == 200
 
         orders = app.state.order_service.list_orders_with_outbox("dtfood")

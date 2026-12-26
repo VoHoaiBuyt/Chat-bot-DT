@@ -193,5 +193,13 @@ def test_guardrail_blocks_hallucinated_price_fake_handoff_and_not_sold_in_chat(
 
         # 18 & 19: Greeting & thanks small-talk still work smoothly
         llm.mode = "greeting"
-        assert c.post("/v1/chat", json={"user_id": "u4", "conversation_id": "c4", "question": "helo shop"}).status_code == 200
-        assert c.post("/v1/chat", json={"user_id": "u4", "conversation_id": "c4", "question": "cảm ơn shop nhé"}).status_code == 200
+        r_g = c.post("/v1/chat", json={"user_id": "u4", "conversation_id": "c4", "question": "helo shop"})
+        assert r_g.status_code == 200
+        assert (
+            c.post(
+                "/v1/chat",
+                headers={"X-Visitor-Token": r_g.json()["session_token"]},
+                json={"user_id": "u4", "conversation_id": "c4", "question": "cảm ơn shop nhé"},
+            ).status_code
+            == 200
+        )

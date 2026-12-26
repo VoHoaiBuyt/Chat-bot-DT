@@ -28,6 +28,7 @@ class TeamContext(BaseModel):
     """Authenticated tenant context resolved from an API key."""
 
     team_id: str
+    authenticated: bool = True
 
 
 def _get_request_settings(request: Request) -> Settings:
@@ -108,7 +109,7 @@ def require_team_auth(
             detail="Invalid API key",
         )
 
-    return TeamContext(team_id=team_id)
+    return TeamContext(team_id=team_id, authenticated=True)
 
 
 def optional_team_auth(
@@ -132,7 +133,7 @@ def optional_team_auth(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Invalid API key",
             )
-        return TeamContext(team_id=team_id)
+        return TeamContext(team_id=team_id, authenticated=True)
 
     if settings.require_auth_for_chat:
         raise HTTPException(
@@ -141,4 +142,4 @@ def optional_team_auth(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    return TeamContext(team_id=settings.default_team_id)
+    return TeamContext(team_id=settings.default_team_id, authenticated=False)

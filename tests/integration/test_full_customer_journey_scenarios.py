@@ -312,8 +312,9 @@ def test_journey_full_order_confirm_to_mock_sheet_and_invalid_cancel_flows(
         elif not cat.search_products("dtfood", limit=1):
             cat.import_from_knowledge_items("dtfood")
 
+        auth_headers = {"Authorization": "Bearer key-dtfood"}
         # Turn 1: Order 7 thố yến
-        r1 = client.post("/v1/chat", json={"user_id": "uo1", "conversation_id": "co1", "question": "bán 7 thố yến"})
+        r1 = client.post("/v1/chat", headers=auth_headers, json={"user_id": "uo1", "conversation_id": "co1", "question": "bán 7 thố yến"})
         assert r1.status_code == 200
         d1 = app.state.order_draft_service.get_draft("dtfood", "uo1", "co1")["payload"]
         assert d1["product_name"] == "DTNest - Yến tươi thố 800g"
@@ -323,19 +324,20 @@ def test_journey_full_order_confirm_to_mock_sheet_and_invalid_cancel_flows(
         # Turn 2: Full customer + rural address without house number + payment
         r2 = client.post(
             "/v1/chat",
+            headers=auth_headers,
             json={"user_id": "uo1", "conversation_id": "co1", "question": "Lê Hải sdt 0978654312 Thôn Tân sơn xa Tan Định, Khánh Hòa chuyen khoan nha em"},
         )
         assert r2.status_code == 200
         assert "xác nhận đặt đơn này nhé" in r2.json()["answer"].lower()
 
         # Turn 3: Add road DT8 -> still preserves Thôn Tân sơn & shows summary (not Hộp quà / Thạch)
-        r3 = client.post("/v1/chat", json={"user_id": "uo1", "conversation_id": "co1", "question": "đường DT8"})
+        r3 = client.post("/v1/chat", headers=auth_headers, json={"user_id": "uo1", "conversation_id": "co1", "question": "đường DT8"})
         assert r3.status_code == 200
         assert "hộp quà" not in r3.json()["answer"].lower()
         assert "xác nhận đặt đơn này nhé" in r3.json()["answer"].lower()
 
         # Turn 4: Confirm order -> atomic SQLite order + Outbox -> Mock Google Sheet DonHang
-        r4 = client.post("/v1/chat", json={"user_id": "uo1", "conversation_id": "co1", "question": "xác nhận chốt đơn"})
+        r4 = client.post("/v1/chat", headers=auth_headers, json={"user_id": "uo1", "conversation_id": "co1", "question": "xác nhận chốt đơn"})
         assert r4.status_code == 200
         assert "thành công" in r4.json()["answer"].lower()
 
@@ -347,18 +349,18 @@ def test_journey_full_order_confirm_to_mock_sheet_and_invalid_cancel_flows(
         assert orders[0]["quantity"] == 7
         assert orders[0]["sync_status"] == "synced"
         assert len(donhang_ws.rows) == 1  # Appended 1 order row to fake DonHang sheet (initial_row1 was separate)
-        assert donhang_ws.rows[0][2] == "'0978654312"
+        assert donhang_ws.rows[0][2] == "0978654312"
         assert donhang_ws.rows[0][9] == orders[0]["order_id"]
 
         # Turn 5: Replaying confirmation does NOT create a duplicate order or duplicate Sheet row
-        r5 = client.post("/v1/chat", json={"user_id": "uo1", "conversation_id": "co1", "question": "xác nhận lại"})
+        r5 = client.post("/v1/chat", headers=auth_headers, json={"user_id": "uo1", "conversation_id": "co1", "question": "xác nhận lại"})
         assert r5.status_code == 200
         assert len([o for o in app.state.order_service.list_orders_with_outbox("dtfood") if o["user_id"] in {"uo1", "uo2"}]) == 1
         assert len(donhang_ws.rows) == 1
 
         # Negative journey: invalid phone / incomplete village does NOT commit any new order
-        client.post("/v1/chat", json={"user_id": "uo2", "conversation_id": "co2", "question": "bán 3 thố yến"})
-        client.post("/v1/chat", json={"user_id": "uo2", "conversation_id": "co2", "question": "Lê Hải sdt 0123456789 Tôi ở thôn Tân Sơn"})
+        client.post("/v1/chat", headers=auth_headers, json={"user_id": "uo2", "conversation_id": "co2", "question": "bán 3 thố yến"})
+        client.post("/v1/chat", headers=auth_headers, json={"user_id": "uo2", "conversation_id": "co2", "question": "Lê Hải sdt 0123456789 Tôi ở thôn Tân Sơn"})
         d_bad = app.state.order_draft_service.get_draft("dtfood", "uo2", "co2")["payload"]
         assert "phone" not in d_bad
         assert "address" not in d_bad

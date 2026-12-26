@@ -414,13 +414,15 @@ def notify_staff_via_messenger(
         try:
             resp = messenger_mod.requests.post(
                 messenger_mod.GRAPH_MESSAGES_URL,
-                params={"access_token": token},
                 json={
                     "messaging_type": "RESPONSE",
                     "recipient": {"id": psid},
                     "message": {"text": alert_text},
                 },
-                headers={"Content-Type": "application/json"},
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {token}",
+                },
                 timeout=10,
             )
             if getattr(resp, "status_code", 0) == 200:
@@ -479,13 +481,15 @@ def notify_staff_new_order_via_messenger(
         try:
             resp = messenger_mod.requests.post(
                 messenger_mod.GRAPH_MESSAGES_URL,
-                params={"access_token": token},
                 json={
                     "messaging_type": "RESPONSE",
                     "recipient": {"id": psid},
                     "message": {"text": alert_text},
                 },
-                headers={"Content-Type": "application/json"},
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {token}",
+                },
                 timeout=10,
             )
             if getattr(resp, "status_code", 0) == 200:
