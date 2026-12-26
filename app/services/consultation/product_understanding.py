@@ -299,10 +299,20 @@ class ProductEntityExtractor:
             kind_hint = "raw_material"
 
         # Special ambiguity: "yến tươi" alone without "thố", "800g", "thô", "chưng"
+        # Do NOT treat cold-chain *delivery* risk questions as raw-nest ambiguity;
+        # keep raw_fresh_ambiguous=True for storage/cooking safety warnings like "để ngoài tủ lạnh 5 ngày xào sả ớt".
+        is_cold_chain_delivery = any(
+            k in ascii_lower
+            for k in (
+                "giao", "ship", "da gel", "chuoi lanh", "tinh ngoai", "hai phong",
+                "thiu", "van chuyen",
+            )
+        )
         raw_fresh_ambiguous = (
             "yen tuoi" in ascii_lower
             and kind_hint is None
             and not has_weight_or_vol
+            and not is_cold_chain_delivery
         )
 
         # Prioritize outer pack forms (lốc/hộp/khay) BEFORE inner units (hũ/chén/gói)
@@ -603,6 +613,14 @@ class AliasMatcher:
             "thich", "muon", "dang", "phai", "khac", "nhieu", "chut", "thoi",
             "khoan", "them", "cong", "hanh", "giao", "hang", "shop", "khach",
         }
+        # Avoid homonym collision: "chứng nhận" (certification) splitting into "chung"+"nhan"
+        # and falsely matching "Yến chưng ... Nhân Sâm" (DT-YS70).
+        if re.search(r"\bchung\s+nhan\b", entities.normalized_ascii):
+            fuzzy_skip_words.update({"chung", "nhan"})
+            if not re.search(r"\byen\s+chung\b", entities.normalized_ascii):
+                expanded_terms.discard("chung")
+            if not re.search(r"\bnhan\s+sam\b", entities.normalized_ascii):
+                expanded_terms.discard("nhan")
         corrected_terms = set(expanded_terms)
         for tok in expanded_terms:
             if len(tok) >= 4 and tok not in vocab and tok not in fuzzy_skip_words:

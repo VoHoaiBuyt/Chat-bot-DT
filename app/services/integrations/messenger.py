@@ -13,7 +13,10 @@ import requests  # noqa: F401  # Preserved for test monkeypatching & per-thread 
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.config import Settings
-from app.services.integrations.google_sheet import update_order_status_in_sheet
+from app.services.integrations.google_sheet import (
+    update_order_status_in_sheet,
+    update_support_status_in_sheet,
+)
 
 if TYPE_CHECKING:
     from app.services.chat_service import ChatService
@@ -116,13 +119,15 @@ def _handle_page_inbox_echo(
         active_ho = handoff_service.get_active_handoff(team_id, recipient_id, conv_id)
         if echo_text.lower() in {"/bot", "/dong", "/close"}:
             if active_ho is not None:
+                ho_id_close = str(active_ho["id"])
                 handoff_service.close_handoff(
                     team_id,
-                    str(active_ho["id"]),
+                    ho_id_close,
                     closed_by="page_inbox_staff",
                     reason="Nhân viên bật lại chatbot từ Page Inbox",
                     actor_role="staff",
                 )
+                update_support_status_in_sheet(settings, handoff_id=ho_id_close, new_status="Đã xử lý")
             return
 
         if active_ho is None:
@@ -136,10 +141,12 @@ def _handle_page_inbox_echo(
             )
             ho_id = str(ho["id"])
             handoff_service.accept_handoff(team_id, ho_id, staff_id="page_inbox_staff")
+            update_support_status_in_sheet(settings, handoff_id=ho_id, new_status="Đang xử lý")
         else:
             ho_id = str(active_ho["id"])
             if active_ho.get("status") == "pending_agent":
                 handoff_service.accept_handoff(team_id, ho_id, staff_id="page_inbox_staff")
+                update_support_status_in_sheet(settings, handoff_id=ho_id, new_status="Đang xử lý")
 
         if echo_text:
             handoff_service.record_staff_message(
@@ -204,7 +211,7 @@ def _handle_staff_messenger_command(
                 "Cú pháp: /don | /duyet <MãĐơn> | /huy_don <MãĐơn> [lý do]",
             )
             return True
-        order_id = parts[1].strip()
+        order_id = parts[1].strip().upper()
         if cmd == "/duyet":
             order, err = order_service.approve_order(team_id, order_id, approved_by=staff_tag)
             if err == "not_found":
@@ -302,7 +309,7 @@ def _handle_staff_messenger_command(
         )
         return True
 
-    ho_id = parts[1].strip()
+    ho_id = parts[1].strip().upper()
 
     if cmd == "/nhan":
         ho, err = handoff_service.accept_handoff(team_id, ho_id, staff_id=staff_tag)
@@ -311,6 +318,7 @@ def _handle_staff_messenger_command(
         elif err == "conflict":
             reply_msg = f"Phiếu {ho_id} đã được tiếp nhận hoặc đã đóng trước đó."
         else:
+            update_support_status_in_sheet(settings, handoff_id=ho_id, new_status="Đang xử lý")
             reply_msg = (
                 f"Đã tiếp nhận phiếu {ho_id} (Khách {ho['user_id']}). AI đã tạm dừng cho hội thoại này.\n"
                 f"Dùng `/tl {ho_id} <nội dung>` để trả lời khách, hoặc `/dong {ho_id}` để bật lại AI."
@@ -331,6 +339,7 @@ def _handle_staff_messenger_command(
         elif err == "already_closed":
             reply_msg = f"Phiếu {ho_id} đã được đóng trước đó."
         else:
+            update_support_status_in_sheet(settings, handoff_id=ho_id, new_status="Đã xử lý")
             reply_msg = f"Đã đóng phiếu {ho_id}. Chatbot AI đã được bật lại cho khách hàng."
         _send_direct_messenger_reply(settings, dispatcher, staff_psid, reply_msg)
         return True
@@ -346,6 +355,7 @@ def _handle_staff_messenger_command(
             return True
         if ho.get("status") == "pending_agent":
             handoff_service.accept_handoff(team_id, ho_id, staff_id=staff_tag)
+            update_support_status_in_sheet(settings, handoff_id=ho_id, new_status="Đang xử lý")
         try:
             handoff_service.record_staff_message(team_id, ho_id, staff_id=staff_tag, content=reply_content)
         except RuntimeError:

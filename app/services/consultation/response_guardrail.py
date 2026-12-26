@@ -200,7 +200,19 @@ class ResponseGuardrail:
 
         found: list[int] = []
         ascii_masked = strip_vietnamese_accents(masked).lower()
+        # Compact Vietnamese million shorthand (e.g. "1tr2" -> 1,200,000đ, "2tr45" -> 2,450,000đ)
+        compact_spans: list[tuple[int, int]] = []
+        for mc in re.finditer(r"\b(\d{1,3})\s*(?:tr|trieu)\s*(\d{1,3})\b", ascii_masked):
+            whole = int(mc.group(1))
+            frac_s = mc.group(2)
+            scale = 100_000 if len(frac_s) == 1 else (10_000 if len(frac_s) == 2 else 1_000)
+            val = whole * 1_000_000 + int(frac_s) * scale
+            if val >= 1000:
+                found.append(val)
+                compact_spans.append(mc.span())
         for m in re.finditer(r"(\d+(?:[.,]\d+)*)\s*(đ|d|vnd|dong|k|tr|trieu)\b", ascii_masked):
+            if any(s <= m.start() < e for s, e in compact_spans):
+                continue
             parsed = cls._parse_vnd_token(m.group(1), m.group(2))
             if parsed is not None and parsed >= 1000:
                 found.append(parsed)
@@ -496,6 +508,35 @@ class ResponseGuardrail:
             if pol_marker in ascii_lower and pol_marker not in facts_ascii:
                 return ("UNVERIFIED_POLICY", "Đưa ra điều khoản chính sách chưa có trong kho tri thức xác minh.")
 
+        pol_neg_re = re.compile(r"\b(?:khong|chua|tu choi|khong ap dung|chua ap dung|khong ho tro)\b")
+        # Block fabricated multi-day return window (>= 3 days; keeps valid 48h / 02 ngày làm việc)
+        for mr in re.finditer(
+            r"\bdoi\s+tra\s+(?:mien\s+phi\s+)?(?:trong\s+(?:vong\s+)?)?(?:[3-9]|[1-9]\d+)\s*ngay\b",
+            ascii_lower,
+        ):
+            phrase = mr.group(0)
+            prefix = ascii_lower[max(0, mr.start() - 35) : mr.start()]
+            if phrase not in facts_ascii and not pol_neg_re.search(prefix):
+                return ("UNVERIFIED_POLICY", "Đưa ra thời hạn đổi trả chưa có trong chính sách xác minh.")
+        # Block fabricated lifetime / multi-year / multi-month warranty
+        for mw in re.finditer(
+            r"\bbao\s+hanh\s+(?:tron\s+doi|vinh\s+vien|\d+\s*(?:nam|thang))\b",
+            ascii_lower,
+        ):
+            phrase = mw.group(0)
+            prefix = ascii_lower[max(0, mw.start() - 35) : mw.start()]
+            if phrase not in facts_ascii and not pol_neg_re.search(prefix):
+                return ("UNVERIFIED_POLICY", "Đưa ra điều khoản bảo hành chưa có trong chính sách xác minh.")
+        # Block unconditional refund promises for "all reasons / every case"
+        for mref in re.finditer(
+            r"\bhoan\s+tien\s+(?:100%\s+|toan\s+bo\s+)?(?:moi|tat\s+ca)\s+(?:truong\s+hop|ly\s+do)\b",
+            ascii_lower,
+        ):
+            phrase = mref.group(0)
+            prefix = ascii_lower[max(0, mref.start() - 35) : mref.start()]
+            if phrase not in facts_ascii and not pol_neg_re.search(prefix):
+                return ("UNVERIFIED_POLICY", "Đưa ra cam kết hoàn tiền vô điều kiện chưa có trong chính sách xác minh.")
+
         # Check SKU / ml-vs-g integrity when a single product is matched
         mp = decision.matched_product
         if mp is not None and decision.decision == "ANSWER" and "so sanh" not in q_ascii:
@@ -647,6 +688,7 @@ class ResponseGuardrail:
             or (
                 "doi moi ngay", "duoc doi ngay", "doi ngay", "se doi ngay",
                 "ho tro doi ngay", "doi moi luon", "se doi luon",
+                "doi mien phi", "mien phi doi", "khong can clip", "khong can video", "gui anh la duoc doi",
                 "tien hanh doi moi", "se doi moi", "xu ly doi moi",
                 "duyet doi tra", "dong y doi tra", "chap nhan doi tra", "hoan tien ngay",
                 "ho tro doi moi ngay", "san sang doi moi", "se hoan tien ngay",
@@ -672,6 +714,42 @@ class ResponseGuardrail:
                 return (
                     "UNVERIFIED_RETURN_EXCEPTION",
                     "Không được tự ý cam kết đổi mới/hoàn tiền khi thiếu Video Unboxing 48h, quá hạn, lỗi phía khách hoặc đòi ngoại lệ VIP.",
+                )
+        return None
+
+    @classmethod
+    def _check_unverified_competitor_or_absolute_claims(cls, reply: str) -> tuple[str, str] | None:
+        """Block unverified competitor disparagement or absolute market/cold-chain guarantees."""
+        r_ascii = strip_vietnamese_accents(reply or "").lower()
+        if not r_ascii:
+            return None
+        neg_re = re.compile(
+            r"\b(?:khong|chua|khong the|chua the|tu choi|tranh|khong tu|khong co du lieu|"
+            r"khong dam bao|chua dam bao|khong cam ket|chua cam ket|khong khang dinh)\b"
+        )
+        forbidden_re = re.compile(
+            r"\b(?:"
+            r"tot\s+nhat\s+thi\s+truong|"
+            r"so\s*1\s+(?:thi\s+truong|viet\s+nam)|"
+            r"tot\s+hon\s+han|"
+            r"hon\s+han\s+(?!dt\s*food\b|dtnest\b|khanest\b)[a-z0-9]{2,}|"
+            r"ben\s+kia\s+(?:toan\s+|chi\s+)?(?:hang\s+gia|pha\s+mu\s+trom|kem\s+chat\s+luong)|"
+            r"(?:cam\s+ket|dam\s+bao)\s+100%\s+khong\s+(?:bi\s+)?(?:hu|hong|thiu)"
+            r")\b"
+        )
+        for m in forbidden_re.finditer(r_ascii):
+            clause_start = max(
+                r_ascii.rfind(".", 0, m.start()),
+                r_ascii.rfind(";", 0, m.start()),
+                r_ascii.rfind("!", 0, m.start()),
+                r_ascii.rfind("\n", 0, m.start()),
+                0,
+            )
+            prefix = r_ascii[max(clause_start, m.start() - 60) : m.start()]
+            if not neg_re.search(prefix):
+                return (
+                    "UNVERIFIED_ABSOLUTE_OR_COMPETITOR_CLAIM",
+                    f"Chứa khẳng định tuyệt đối hoặc chê bai đối thủ chưa xác minh: '{m.group(0)}'.",
                 )
         return None
 
@@ -1012,8 +1090,16 @@ class ResponseGuardrail:
             reasons.append("Không trả lời câu chờ 'xin phép tra cứu' khi đã có dữ liệu xác minh.")
 
         # Block dead-end "no data" refusal on ASK_CLARIFICATION or ANSWER when verified product candidates/prices exist
+        _allow_no_data_reasons = {
+            "external_comparison_objective_guidance",
+            "quality_and_cert_grounded_in_rag",
+            "out_of_scope_or_faq_grounded_in_rag",
+            "cold_chain_risk_policy_grounded",
+            "medical_non_cure_guidance",
+        }
         if (
             decision.decision in {"ASK_CLARIFICATION", "ANSWER"}
+            and decision.reason not in _allow_no_data_reasons
             and decision.controlled_fallback_reply
             and any(f.strip().startswith("Sản phẩm:") for f in (decision.verified_facts or []))
             and any(m in ascii_lower for m in ("chua co du lieu", "khong co du lieu", "chua co thong tin"))
@@ -1030,6 +1116,7 @@ class ResponseGuardrail:
             cls._check_verified_facts(text, decision, query),
             cls._check_return_exception_claims(text, query),
             cls._check_medical_claims(text, query=query),
+            cls._check_unverified_competitor_or_absolute_claims(text),
             cls._check_language(text, query),
         ):
             if check_res is not None:

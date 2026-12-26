@@ -266,18 +266,21 @@ class OrderService:
 
     def get_order_with_outbox(self, team_id: str, order_id: str) -> dict[str, Any] | None:
         """Fetch an order and its per-destination outbox statuses for reconciliation."""
+        clean_id = (order_id or "").strip().upper()
+        if not clean_id:
+            return None
         with self.db._lock:
             conn = self.db._connect()
             try:
                 order_row = conn.execute(
                     "SELECT * FROM orders WHERE team_id = ? AND order_id = ?",
-                    (team_id, order_id),
+                    (team_id, clean_id),
                 ).fetchone()
                 if order_row is None:
                     return None
                 outbox_rows = conn.execute(
                     "SELECT * FROM order_outbox WHERE team_id = ? AND order_id = ? ORDER BY id ASC",
-                    (team_id, order_id),
+                    (team_id, clean_id),
                 ).fetchall()
                 order_dict = dict(order_row)
                 order_dict["outbox"] = [dict(r) for r in outbox_rows]
@@ -333,7 +336,7 @@ class OrderService:
         'already_confirmed', or 'cancelled'.
         """
         _ = approved_by
-        clean_id = (order_id or "").strip()
+        clean_id = (order_id or "").strip().upper()
         if not clean_id:
             return None, "not_found"
         now = utc_now_iso()
@@ -385,7 +388,7 @@ class OrderService:
         or 'already_cancelled'.
         """
         _ = (cancelled_by, reason)
-        clean_id = (order_id or "").strip()
+        clean_id = (order_id or "").strip().upper()
         if not clean_id:
             return None, "not_found"
         now = utc_now_iso()

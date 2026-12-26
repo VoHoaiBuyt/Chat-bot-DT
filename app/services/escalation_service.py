@@ -284,11 +284,59 @@ def detect_channel(conversation_id: str, explicit_channel: str | None = None) ->
 def build_escalation_summary(
     question: str,
     recent_rows: list[dict[str, Any]],
-    max_chars: int = 500,
+    max_chars: int = 900,
+    *,
+    handoff_id: str | None = None,
+    related_products: list[dict[str, Any]] | None = None,
+    draft_payload: dict[str, Any] | None = None,
 ) -> str:
-    """Build a concise summary with the current message and up to last 4 history turns."""
+    """Build a scannable summary with customer message, product/draft context, and last 4 turns."""
     clean_question = " ".join((question or "").split())
-    parts = [f"Khách nhắn: {clean_question}"]
+    header = f"[{handoff_id}] Khách nhắn: {clean_question}" if handoff_id else f"Khách nhắn: {clean_question}"
+    parts = [header]
+
+    if related_products:
+        prod_labels: list[str] = []
+        for p in related_products[:3]:
+            if isinstance(p, dict):
+                pname = str(p.get("name") or "").strip()
+                psku = str(p.get("sku") or "").strip()
+                if pname and psku:
+                    prod_labels.append(f"{pname} ({psku})")
+                elif pname or psku:
+                    prod_labels.append(pname or psku)
+        if prod_labels:
+            parts.append("Sản phẩm liên quan: " + ", ".join(prod_labels))
+
+    if isinstance(draft_payload, dict) and draft_payload:
+        draft_bits: list[str] = []
+        dp_items = draft_payload.get("items") if isinstance(draft_payload.get("items"), list) else []
+        dp_name = str(draft_payload.get("product_name") or "").strip()
+        dp_qty = draft_payload.get("quantity")
+        dp_total = draft_payload.get("total_amount")
+        dp_phone = str(draft_payload.get("phone") or draft_payload.get("phone_number") or "").strip()
+        dp_addr = str(draft_payload.get("address") or "").strip()
+        if len(dp_items) >= 2:
+            item_labels = [
+                f"{int(it.get('quantity', 1) or 1)}x {str(it.get('product_name') or '').strip()}"
+                for it in dp_items
+                if isinstance(it, dict) and str(it.get("product_name") or "").strip()
+            ]
+            if item_labels:
+                draft_bits.append(" + ".join(item_labels))
+        elif dp_name:
+            draft_bits.append(f"{dp_name} x {dp_qty}" if dp_qty else dp_name)
+        if dp_total:
+            if isinstance(dp_total, (int, float)) and not isinstance(dp_total, bool):
+                draft_bits.append(f"Tổng: {int(dp_total):,}đ")
+            else:
+                draft_bits.append(f"Tổng: {dp_total}")
+        if dp_phone:
+            draft_bits.append(f"SĐT: {dp_phone}")
+        if dp_addr:
+            draft_bits.append(f"Đ/C: {dp_addr}")
+        if draft_bits:
+            parts.append("Đơn nháp: " + " | ".join(draft_bits))
 
     context_items: list[str] = []
     for row in recent_rows[-4:]:
@@ -296,6 +344,10 @@ def build_escalation_summary(
         if not content:
             continue
         role = row.get("role")
+        if role == "assistant" and len(content) > 140:
+            content = content[:137].rstrip() + "..."
+        elif role == "user" and len(content) > 180:
+            content = content[:177].rstrip() + "..."
         speaker = "Khách" if role == "user" else ("Bot" if role == "assistant" else str(role or "Khác"))
         context_items.append(f"{speaker}: {content}")
 
@@ -469,6 +521,8 @@ class EscalationService:
         recent_rows: list[dict[str, Any]],
         channel: str | None = None,
         handoff_id: str | None = None,
+        related_products: list[dict[str, Any]] | None = None,
+        draft_payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Deduplicate within cooldown window, sync to Google Sheet (Method 1), notify staff on Messenger (Method 2), and store in SQLite."""
         cooldown_minutes = max(0, int(self.settings.escalation_cooldown_minutes))
@@ -503,9 +557,13 @@ class EscalationService:
 
         resolved_channel = detect_channel(conversation_id, explicit_channel=channel)
         reason_label = REASON_LABELS.get(reason, reason)
-        summary = build_escalation_summary(customer_message, recent_rows)
-        if handoff_id:
-            summary = f"[{handoff_id}] {summary}"
+        summary = build_escalation_summary(
+            customer_message,
+            recent_rows,
+            handoff_id=handoff_id,
+            related_products=related_products,
+            draft_payload=draft_payload,
+        )
 
         # Method 1: Append to Google Sheet ('Cần hỗ trợ' tab)
         try:

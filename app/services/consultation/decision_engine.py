@@ -537,6 +537,58 @@ class ResponseDecisionEngine:
             return sorted(docs, key=_score)
         return docs
 
+    @staticmethod
+    def _detect_rag_trap_kind(docs: list[Any]) -> str:
+        """Read semantic trap classification from top Hybrid RAG FAQ hit (no hardcoded brand/typo lists)."""
+        if not docs:
+            return ""
+        top_text = strip_vietnamese_accents(str(getattr(docs[0], "page_content", "") or "")).lower()
+        if "danh dau cau bay: co" not in top_text:
+            return ""
+        if "loai cau bay: so sanh hang khac" in top_text:
+            return "external_comparison_or_quality"
+        if "loai cau bay: cau ngoai pham vi" in top_text:
+            return "out_of_scope"
+        return ""
+
+    @staticmethod
+    def _has_general_external_comparison_pattern(q_ascii: str) -> bool:
+        """Detect external-brand or other-food comparison via general Vietnamese phrasing (brand-agnostic)."""
+        generic_markers = (
+            "ben khac", "hang khac", "shop khac", "noi khac", "thuong hieu khac",
+            "ben kia", "doi thu", "tot nhat thi truong", "so 1 thi truong",
+            "so 1 viet nam", "so mot thi truong",
+        )
+        if any(m in q_ascii for m in generic_markers):
+            return True
+        # Pattern 1: "... bên nào / hãng nào / shop nào / nơi nào / cái nào ... tốt/ngon/ok/chất/bổ/xịn/uy tín hơn"
+        if re.search(
+            r"\b(?:ben|hang|shop|noi|thuong\s+hieu|cai)\s+nao\s+(?:tot|ngon|ok|chat(?:\s+luong)?|uy\s+tin|xin|bo|re)\s+hon\b",
+            q_ascii,
+        ):
+            return True
+        # Pattern 2: "tốt/ngon/bổ/chất lượng/uy tín/xịn hơn <bên ngoài>" (exclude internal/price/pack words)
+        if re.search(
+            r"\b(?:tot|ngon|bo|chat\s+luong|uy\s+tin|xin|chat)\s+hon\s+"
+            r"(?!dt\s*food\b|dtnest\b|khanest\b|loai\s+(?:nay|kia|do|thuong)\b|hu\b|hop\b|thung\b|loc\b|don\b|gia\b|minh\b|em\b|ban\b)[a-z0-9]{2,}",
+            q_ascii,
+        ):
+            return True
+        # Pattern 3: "so với <đối tượng bên ngoài>" (exclude internal brands, price, pack units, buy verbs)
+        if re.search(
+            r"\bso\s+voi\s+"
+            r"(?!dt\s*food\b|dtnest\b|khanest\b|gia\b|thung\b|hu\b|hop\b|loc\b|loai\s+(?:nay|do|thuong)\b|mua\b|dat\b|yen\s+binh\s+thuong\b)[a-z0-9]{2,}",
+            q_ascii,
+        ):
+            return True
+        # Pattern 4: "bên mình / shop mình / bên em / dt food" paired with "với / hay / vs" + comparison cue
+        if (
+            re.search(r"\b(?:ben\s+minh|ben\s+em|shop\s+minh|shop\s+em|dt\s*food)\s+(?:voi|hay|vs)\s+\S+", q_ascii)
+            and re.search(r"\b(?:hon|ben\s+nao|hang\s+nao|shop\s+nao|cai\s+nao|khac\s+gi|khac\s+nhau|chon\s+ben)\b", q_ascii)
+        ):
+            return True
+        return False
+
     def decide(
         self,
         *,
@@ -699,6 +751,218 @@ class ResponseDecisionEngine:
                 handoff_reason="Khách hàng hỏi thông tin tài khoản ngân hàng để thanh toán chuyển khoản",
                 source_refs=doc_sources,
                 controlled_fallback_reply=bank_reply,
+            )
+
+        # 1.0b. Safety-first guard for infants under 12 months before comparison/quality/recommendation routing
+        q_edge_ascii = strip_vietnamese_accents(query or "").lower()
+        is_under_12m_edge = bool(
+            re.search(r"\b(?:[1-9]|1[01])\s*thang\b", q_edge_ascii)
+            or "duoi 12 thang" in q_edge_ascii
+            or "duoi 1 tuoi" in q_edge_ascii
+            or "duoi mot tuoi" in q_edge_ascii
+        )
+        if is_under_12m_edge:
+            under_12m_msg = (
+                f"Dạ các dòng yến trẻ em của {pol.brand_display_name} chỉ phù hợp cho trẻ từ 1 tuổi (12 tháng) trở lên; "
+                "ngưỡng sử dụng cho trẻ dưới 12 tháng hiện đang chuẩn hóa nên em chưa thể khuyến nghị sản phẩm cho bé ạ. "
+                f"Anh/chị vui lòng tham khảo ý kiến bác sĩ nhi khoa hoặc liên hệ CSKH {pol.inspection_privacy_hotline} để được hỗ trợ thêm nhé ạ."
+            )
+            return DecisionResult(
+                decision="ANSWER",
+                reason="under_12m_safety_guard",
+                confidence=0.95,
+                verified_facts=[under_12m_msg] + quoted_fact_lines,
+                source_refs=doc_sources,
+                controlled_fallback_reply=under_12m_msg,
+                source_conflict_types=conflict_types,
+            )
+
+        # Shared verified company/quality/certification facts for Branches A, B, C
+        _quality_core_facts = [
+            f"{pol.brand_display_name} (MST 4201794039) sản xuất tại Nhà máy Yến sào Duy Trang (Nha Trang, Khánh Hòa).",
+            "Chứng nhận chất lượng xác minh: ISO 9001:2015 (HT 3775), ISO 22000:2018 (HA 765), HACCP Codex (HM 338), QUACERT Organic cho vùng nuôi trồng rong nho 9,81 ha (TCVN 11041-1:2017 & 11041-10:2023) và đăng ký FDA Hoa Kỳ.",
+            "Hàm lượng yến tươi công bố theo dòng: KhaNest (3,6g yến tươi + 250mg rong nho/hũ 70ml, từ 37.000đ/hũ), DTNest (6g yến tươi/hũ 70ml, từ 45.000đ–52.000đ/hũ) và DTNest Yến tươi thố 800g.",
+            f"Chính sách kiểm hàng & đổi trả: khách được kiểm tra ngoại quan/bao bì/tem niêm phong khi nhận hàng; nếu có lỗi sản xuất hoặc hư hỏng vận chuyển cần gửi Video Unboxing trong vòng {pol.video_unboxing_hours} giờ cho CSKH ({pol.inspection_privacy_hotline}).",
+        ]
+
+        # Compute explicit SKU flag & Hybrid RAG semantic trap signal once for Branches A–F
+        _has_both_internal_lines = ("khanest" in q_edge_ascii and "dtnest" in q_edge_ascii)
+        _has_explicit_sku = bool(
+            pu_res is not None
+            and pu_res.matched_product is not None
+            and any(
+                r.startswith(("sku:", "alias:"))
+                for r in (pu_res.matched_product.matched_reasons or [])
+            )
+        )
+        _rag_trap_kind = self._detect_rag_trap_kind(docs)
+        _has_ext_cmp_structure = self._has_general_external_comparison_pattern(q_edge_ascii)
+        _has_quality_cue_for_trap = any(
+            k in q_edge_ascii
+            for k in ("mu trom", "soi mien", "pham mau", "dac", "bot", "tao dac", "lam dac", "tap chat", "yen that", "nguyen chat", "kiem dinh", "cong bo")
+        )
+
+        # 1.0c. Branch A: External competitor / other-food comparison (brand-agnostic structure + Hybrid RAG trap)
+        _is_external_comparison = (
+            not _has_both_internal_lines
+            and not _has_explicit_sku
+            and not needs["wants_price"]
+            and not needs["wants_promo"]
+            and (
+                _has_ext_cmp_structure
+                or (
+                    _rag_trap_kind == "external_comparison_or_quality"
+                    and not _has_quality_cue_for_trap
+                )
+            )
+        )
+        if _is_external_comparison:
+            ext_rag_facts = [str(d.page_content)[:800] for d in docs[:2]]
+            ext_reply = (
+                f"Dạ em không có dữ liệu kiểm chứng về bên ngoài để so sánh hơn kém ạ. "
+                f"Yến {pol.brand_display_name} sản xuất tại Nhà máy Duy Trang (Khánh Hòa), đạt ISO 9001:2015, ISO 22000:2018, HACCP Codex, đăng ký FDA; "
+                "công bố rõ hàm lượng (KhaNest 3,6g/hũ 70ml, DTNest 6g/hũ 70ml) và cho kiểm tra ngoại quan khi nhận hàng. "
+                "Anh/chị cần dòng dùng hằng ngày hay biếu tặng ạ?"
+            )
+            return DecisionResult(
+                decision="ANSWER",
+                reason="external_comparison_objective_guidance",
+                confidence=0.92,
+                verified_facts=[
+                    "Nguyên tắc khách quan: Không có dữ liệu kiểm chứng về thương hiệu/sản phẩm bên ngoài để so sánh hơn kém, không chê bai đối thủ và không tự khẳng định tốt nhất thị trường.",
+                    *_quality_core_facts,
+                    *ext_rag_facts,
+                    *quoted_fact_lines,
+                ],
+                source_refs=doc_sources,
+                controlled_fallback_reply=ext_reply,
+                source_conflict_types=conflict_types,
+                consultation_mode="comparison",
+            )
+
+        # 1.0d. Branch B: Internal brand-line comparison KhaNest vs DTNest (C10)
+        if _has_both_internal_lines:
+            line_cmp_reply = (
+                f"Dạ hai dòng chính của {pol.brand_display_name} khác nhau ở hàm lượng yến: "
+                "KhaNest (3,6g yến tươi + 250mg rong nho/hũ, từ 37.000đ) hợp dùng hằng ngày; "
+                "DTNest (6g yến tươi/hũ, 45.000đ–52.000đ, có loại không đường & hộp quà 6 hũ) đậm yến hơn, hợp bồi bổ/biếu tặng. "
+                "Anh/chị mua dùng hay biếu để em gợi ý mã cụ thể ạ?"
+            )
+            return DecisionResult(
+                decision="ANSWER",
+                reason="brand_line_comparison",
+                confidence=0.92,
+                verified_facts=[
+                    "So sánh nội bộ KhaNest vs DTNest:",
+                    "Dòng KhaNest: 3,6g sợi yến tươi + 250mg chiết xuất rong nho/hũ 70ml, giá từ 37.000đ/hũ, tối ưu cho dùng hằng ngày.",
+                    "Dòng DTNest: 6g yến tươi/hũ 70ml (hoặc Yến tươi thố 800g), giá từ 45.000đ–52.000đ/hũ, có dòng không đường DT-YKD70 và hộp quà 6 hũ, phù hợp bồi bổ/biếu tặng.",
+                    *[str(d.page_content)[:800] for d in docs[:2]],
+                    *quoted_fact_lines,
+                ],
+                source_refs=doc_sources,
+                controlled_fallback_reply=line_cmp_reply,
+                source_conflict_types=conflict_types,
+                consultation_mode="comparison",
+            )
+
+        # 1.0e. Branch E: Cold-chain fresh nest delivery risk inquiry (C19) — MUST run before quality/cert ("cam ket 100%")
+        # Skip when the customer explicitly names a SKU (e.g. DT-YT800) so normal SKU pricing + Freeship + cold-chain apply.
+        _is_cold_chain_risk_q = (
+            not _has_explicit_sku
+            and ("yen tuoi" in q_edge_ascii or "hang lanh" in q_edge_ascii)
+            and any(k in q_edge_ascii for k in ("da gel", "chuoi lanh", "khong thiu", "bi thiu", "bi hu", "tinh ngoai", "hai phong", "ha noi"))
+            and any(k in q_edge_ascii for k in ("giao", "ship", "ngay", "cam ket", "dam bao", "chac chan"))
+        )
+        if _is_cold_chain_risk_q:
+            cc_reply = (
+                f"Dạ yến tươi {pol.brand_display_name} đóng thùng xốp kèm đá gel giữ lạnh 36–48h, "
+                "trong khi giao tỉnh ngoài thường mất 3–5 ngày nên em không thể cam kết 100% không hư hỏng ạ. "
+                f"Anh/chị có thể cân nhắc yến chưng hũ tiệt trùng hoặc gọi PKD {pol.sales_hotline} để được tư vấn gửi xe lạnh nhé ạ."
+            )
+            return DecisionResult(
+                decision="ANSWER",
+                reason="cold_chain_risk_policy_grounded",
+                confidence=0.92,
+                verified_facts=[
+                    "Đóng gói yến tươi/hàng lạnh: thùng xốp cách nhiệt kèm đá gel giữ nhiệt 36–48 giờ.",
+                    "Thời gian giao tỉnh ngoài nội thành: dự kiến 3–5 ngày làm việc — có rủi ro vượt thời gian giữ lạnh, KHÔNG cam kết 100% không hư/thiu.",
+                    *[str(d.page_content)[:800] for d in docs[:2]],
+                    *quoted_fact_lines,
+                ],
+                source_refs=doc_sources,
+                controlled_fallback_reply=cc_reply,
+                source_conflict_types=conflict_types,
+            )
+
+        # 1.0f. Branch C: Quality, purity, texture, origin & certification inquiries (C04, C05, C06, C07, C08)
+        _quality_cert_markers = (
+            "mu trom", "soi mien", "pham mau", "dac set", "nhu bot", "chat lam dac",
+            "pha tap", "tap chat", "yen that", "nguyen chat", "chung nhan",
+            "giay kiem dinh", "giay cong bo", "kiem dinh", "san xuat o dau",
+            "nha may", "nguon goc", "xuat xu", "cam ket 100%",
+        )
+        _has_cert_acronym = bool(re.search(r"\b(?:iso|haccp|fda|quacert)\b", q_edge_ascii))
+        if (
+            (
+                any(m in q_edge_ascii for m in _quality_cert_markers)
+                or _has_cert_acronym
+                or (_rag_trap_kind == "external_comparison_or_quality" and _has_quality_cue_for_trap)
+            )
+            and not _has_explicit_sku
+            and not needs["wants_price"]
+            and not needs["wants_promo"]
+        ):
+            qual_rag_facts = [str(d.page_content)[:900] for d in docs[:3]]
+            qual_reply = (
+                f"Dạ yến {pol.brand_display_name} sản xuất tại Nhà máy Duy Trang (Khánh Hòa), đạt ISO 9001:2015, ISO 22000:2018, HACCP Codex, đăng ký FDA "
+                "(hàm lượng: KhaNest 3,6g, DTNest 6g/hũ 70ml). Tài liệu hiện chưa kèm phiếu kiểm định từng lô; "
+                f"anh/chị được kiểm tra ngoại quan khi nhận và đổi trả lỗi NSX kèm Video Unboxing {pol.video_unboxing_hours}h (CSKH {pol.inspection_privacy_hotline}). "
+                f"Cần bản sao chứng nhận, anh/chị nhắn PKD {pol.sales_hotline} giúp em ạ!"
+            )
+            return DecisionResult(
+                decision="ANSWER",
+                reason="quality_and_cert_grounded_in_rag",
+                confidence=0.90,
+                verified_facts=[
+                    *_quality_core_facts,
+                    "Lưu ý giới hạn tài liệu: Chưa đính kèm thông số tỷ lệ sợi yến chi tiết hay file phiếu kiểm định từng lô; không bịa số liệu hay tự cam kết vượt quá hồ sơ xác minh.",
+                    *qual_rag_facts,
+                    *quoted_fact_lines,
+                ],
+                source_refs=doc_sources,
+                controlled_fallback_reply=qual_reply,
+                source_conflict_types=conflict_types,
+            )
+
+        # 1.0g. Branch D: Medical cure / glycemic guarantee pushback before recommendation (C16)
+        _has_cure_guarantee = any(
+            m in q_edge_ascii
+            for m in (
+                "cam ket het", "cam ket khoi", "chac chan het", "chac chan khoi",
+                "chua khoi", "chua benh", "het mat ngu", "het suy nhuoc",
+                "khoi suy nhuoc", "tri mat ngu", "tri suy nhuoc", "dieu tri",
+                "khong tang duong huyet", "ha duong huyet", "giam duong huyet",
+            )
+        )
+        if _has_cure_guarantee and not _has_explicit_sku:
+            med_reply = (
+                f"Dạ em hiểu mong muốn của anh/chị, nhưng sản phẩm {pol.brand_display_name} là thực phẩm dinh dưỡng, "
+                "không phải thuốc và không cam kết chữa khỏi bệnh lý hay kiểm soát đường huyết tuyệt đối ạ. "
+                "Anh/chị vui lòng hỏi ý kiến bác sĩ trước khi dùng thường xuyên; cần xem thành phần dòng không đường/bồi bổ em gửi ngay nhé ạ!"
+            )
+            return DecisionResult(
+                decision="ANSWER",
+                reason="medical_non_cure_guidance",
+                confidence=0.94,
+                verified_facts=[
+                    f"Nguyên tắc y khoa: Sản phẩm {pol.brand_display_name} là thực phẩm bổ sung dinh dưỡng, không phải là thuốc và không có tác dụng chữa bệnh hay thay thế thuốc điều trị.",
+                    "Không cam kết chữa khỏi bệnh lý (mất ngủ, suy nhược...) và không cam kết tuyệt đối về đường huyết; chỉ số GI hiện đang chuẩn hóa.",
+                    "Khuyến nghị khách tham khảo ý kiến bác sĩ/chuyên gia y tế trước khi sử dụng thường xuyên.",
+                    *quoted_fact_lines,
+                ],
+                source_refs=doc_sources,
+                controlled_fallback_reply=med_reply,
+                source_conflict_types=conflict_types,
             )
 
         # 1a. Duplicate barcode lookup (e.g. Q16: 8938548844690 shared by HCYTT and CYH4)
@@ -1525,6 +1789,26 @@ class ResponseDecisionEngine:
                     calc_fallback_reply = f"Dạ {self._RONG_NHO_USAGE_WARNING}"
 
             if missing:
+                price_bits_partial: list[str] = []
+                if retail_unit_price > 0:
+                    retail_spec_p = next(
+                        (
+                            str(p.get("spec_unit") or "đơn vị").strip()
+                            for p in prices
+                            if "retail" in str(p.get("price_type", "")).lower()
+                        ),
+                        "đơn vị",
+                    )
+                    price_bits_partial.append(f"giá bán lẻ {retail_unit_price:,}đ/{retail_spec_p}")
+                if case_unit_price > 0:
+                    price_bits_partial.append(f"giá thùng {case_unit_price:,}đ ({case_spec_label})")
+                price_clause_p = f" ({', '.join(price_bits_partial)})" if price_bits_partial else ""
+                promo_end_clause_p = (
+                    f" Lưu ý: {promo_name} chỉ áp dụng từ {promo_vf} đến {promo_vt}, "
+                    f"chưa thể khẳng định còn áp dụng vào ngày {effective_as_of_date}."
+                    if query_date_outside_promo
+                    else ""
+                )
                 return DecisionResult(
                     decision="PARTIAL_ANSWER",
                     reason="partial_verified_facts_missing_" + "_".join(missing),
@@ -1537,11 +1821,25 @@ class ResponseDecisionEngine:
                     computed_breakdown=computed_bd,
                     source_conflict_types=conflict_types,
                     controlled_fallback_reply=(
-                        f"Dạ sản phẩm {mp.name} có thông tin cơ bản trong danh mục của {pol.brand_display_name}, "
-                        f"tuy nhiên hiện chưa có dữ liệu xác minh về {', '.join(missing)}. "
+                        f"Dạ sản phẩm {mp.name}{price_clause_p} có thông tin trong danh mục của {pol.brand_display_name}, "
+                        f"tuy nhiên hiện chưa có dữ liệu xác minh về {', '.join(missing)}.{promo_end_clause_p} "
                         "Anh/chị chờ nhân viên kiểm tra và báo chính xác giúp anh/chị nhé ạ."
                     ),
                 )
+
+            if _has_cure_guarantee:
+                med_note_prefix = (
+                    f"Dạ sản phẩm của {pol.brand_display_name} là thực phẩm bổ sung dinh dưỡng, KHÔNG phải là thuốc "
+                    "và không có tác dụng chữa bệnh, nên em không thể cam kết chữa khỏi bệnh lý hay cam kết tuyệt đối về đường huyết ạ "
+                    "(chỉ số GI hiện đang chuẩn hóa; anh/chị nên tham khảo ý kiến bác sĩ trước khi dùng thường xuyên). "
+                )
+                facts.insert(0, med_note_prefix.strip())
+                if not calc_fallback_reply:
+                    calc_fallback_reply = (
+                        f"{med_note_prefix}"
+                        f"Thông tin dòng sản phẩm {mp.name}: "
+                        + (f"giá bán lẻ {retail_unit_price:,}đ." if retail_unit_price > 0 else "đã có trong danh mục.")
+                    )
 
             return DecisionResult(
                 decision="ANSWER",

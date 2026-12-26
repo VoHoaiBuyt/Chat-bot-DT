@@ -157,8 +157,27 @@ def _detect_intents_rule(
 
     # medical_nutrition: avoid matching "gi" inside "gia"/"giá" or bare "be" inside "bể vỡ"
     med_hit = (
-        any(_has_wb_ascii(k, ascii_low) for k in ("tieu duong", "duong huyet", "chi so gi", "taurine", "thang tuoi", "10 thang", "12 thang", "tre em", "nguoi gia", "mang thai", "ba bau", "me bau", "thai ky", "chua benh", "uong duoc", "an duoc"))
-        or (has_accents and bool(re.search(r"(?<!\w)(?:bé|tiểu đường|đường huyết|chữa bệnh|người già|trẻ em|bà bầu|mẹ bầu)(?!\w)", raw_low)))
+        any(
+            _has_wb_ascii(k, ascii_low)
+            for k in (
+                "tieu duong", "duong huyet", "chi so gi", "taurine", "thang tuoi",
+                "10 thang", "12 thang", "tre em", "nguoi gia", "mang thai", "ba bau",
+                "me bau", "thai ky", "chua benh", "uong duoc", "an duoc",
+                "gout", "gut", "suy than", "benh than", "huyet ap", "cao huyet ap",
+                "tim mach", "ung thu", "mo mau", "da day", "benh gan", "mat ngu",
+                "di ung", "sau sinh", "cho con bu",
+            )
+        )
+        or bool(re.search(r"\b(?:[1-9]|1[0-2])\s*thang\b", ascii_low))
+        or (
+            has_accents
+            and bool(
+                re.search(
+                    r"(?<!\w)(?:bé|tiểu đường|đường huyết|chữa bệnh|người già|trẻ em|bà bầu|mẹ bầu|gút|suy thận|huyết áp|tim mạch|ung thư|mỡ máu|dạ dày|bệnh gan|mất ngủ|dị ứng|sau sinh|cho con bú)(?!\w)",
+                    raw_low,
+                )
+            )
+        )
         or (bool(re.search(r"\bgi\b", ascii_low)) and any(_has_wb_ascii(k, ascii_low) for k in ("chi so", "duong huyet", "tieu duong")))
     )
     if med_hit:

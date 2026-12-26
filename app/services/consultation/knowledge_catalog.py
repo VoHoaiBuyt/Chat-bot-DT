@@ -694,6 +694,19 @@ class KnowledgeCatalogService:
                         (team_id, product_id, ref_day, ref_day),
                     ).fetchall()
                 ]
+                if not raw_prices:
+                    raw_prices = [
+                        dict(r)
+                        for r in conn.execute(
+                            """
+                            SELECT * FROM price_rules
+                            WHERE team_id = ? AND product_id = ? AND is_active = 1
+                              AND verification_status = 'verified'
+                              AND price_type IN ('retail_vat', 'retail_ex_vat', 'case_vat')
+                            """,
+                            (team_id, product_id),
+                        ).fetchall()
+                    ]
                 for pr_row in raw_prices:
                     pr_row["spec_unit"] = normalize_retail_spec_unit(
                         prod.get("sku"),

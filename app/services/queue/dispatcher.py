@@ -164,6 +164,22 @@ class MessengerDispatcher:
 
         self.send_sender_action(sender_id, "mark_seen")
 
+        # Hard takeover fence BEFORE attachment auto-reply, typing indicator, or first-time greeting.
+        ho_service = getattr(self.chat_service, "handoff_service", None)
+        if ho_service is not None:
+            try:
+                active_ho = ho_service.get_active_handoff(team_id, sender_id, conv_id)
+                if active_ho is not None and active_ho.get("status") == "accepted":
+                    logger.info(
+                        "Silenced Messenger batch due to active human takeover team=%s conv=%s ho=%s",
+                        team_id,
+                        conv_id,
+                        active_ho.get("id"),
+                    )
+                    return
+            except Exception:
+                logger.warning("Takeover check failed in dispatcher", exc_info=True)
+
         if not texts and has_attachment:
             # 0-token polite reply for non-text attachments (image/sticker/voice/file)
             self.send_text(sender_id, _NON_TEXT_ATTACHMENT_REPLY)

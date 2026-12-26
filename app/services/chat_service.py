@@ -194,18 +194,39 @@ _FORMATTED_VN_PHONE_RE = re.compile(
 )
 
 
+_SHOP_HOTLINE_DIGITS = frozenset({"0833416868", "02582226999", "0833831183", "02586535455"})
+
+
+def _get_shop_hotline_digits() -> set[str]:
+    digits_set = set(_SHOP_HOTLINE_DIGITS)
+    try:
+        pol = load_policy_rules()
+        for raw_hl in (getattr(pol, "sales_hotline", ""), getattr(pol, "inspection_privacy_hotline", "")):
+            hl_digits = re.sub(r"\D", "", str(raw_hl or ""))
+            if hl_digits:
+                digits_set.add(hl_digits)
+    except Exception:
+        pass
+    return digits_set
+
+
 def _extract_formatted_phone_match(text: str) -> tuple[re.Match[str] | None, str]:
-    """Find first formatted or unformatted Vietnamese phone number and return (match, normalized_0_digits)."""
+    """Find first formatted or unformatted Vietnamese phone number (skipping shop hotlines)."""
     if not text:
         return None, ""
+    hotline_digits = _get_shop_hotline_digits()
     for m in _FORMATTED_VN_PHONE_RE.finditer(text):
         raw = m.group(0)
         digits = re.sub(r"\D", "", raw)
+        norm = ""
         if raw.startswith("+84") or raw.startswith("84"):
             if 10 <= len(digits) <= 12:
-                return m, "0" + digits[2:]
+                norm = "0" + digits[2:]
         elif digits.startswith("0") and 9 <= len(digits) <= 11:
-            return m, digits
+            norm = digits
+        if not norm or norm in hotline_digits:
+            continue
+        return m, norm
     return None, ""
 
 
@@ -1368,7 +1389,7 @@ class ChatService:
         if updated_draft is not None:
             prev_payload = dict(updated_draft.get("payload") or {})
 
-        # 2. Extract formatted or unformatted phone number
+        # 2. Extract formatted or unformatted phone number (skips shop hotlines)
         phone_m, norm_phone_cand = _extract_formatted_phone_match(clean_question)
         if phone_m is not None and norm_phone_cand:
             p_res = validate_phone_number(norm_phone_cand)
@@ -1388,30 +1409,35 @@ class ChatService:
                         "Vui lòng nhắc khách kiểm tra và gửi lại SĐT đủ 10 chữ số bắt đầu bằng số 0."
                     )
 
-        # 3. Extract payment method (respect explicit negation before positive markers)
-        negated_bank = bool(
+        # 3. Extract payment method (guard against negated phrasing across all 3 methods)
+        neg_bank = bool(
             re.search(
-                r"\b(?:khong|ko|k|khong muon|khong dung|dung)\s+(?:chuyen khoan|ck)\b",
+                r"\b(?:khong|ko|k|chua|dung)\s+(?:phai\s+|muon\s+|dung\s+)?(?:chuyen\s*khoan|ck)\b",
                 ascii_lower,
             )
         )
-        negated_cod = bool(
+        neg_cash = bool(
             re.search(
-                r"\b(?:khong|ko|k)\s+(?:cod|tien mat|tra tien mat)\b",
+                r"\b(?:khong|ko|k|chua|dung)\s+(?:phai\s+|muon\s+|tra\s+)?tien\s*mat\b",
                 ascii_lower,
             )
         )
-        if not negated_cod and (
-            "tien mat" in ascii_lower
-            or re.search(r"\bcod\b", ascii_lower)
-            or "khi nhan hang" in ascii_lower
+        neg_cod = bool(
+            re.search(
+                r"\b(?:khong|ko|k|chua|dung)\s+(?:phai\s+|muon\s+|ship\s+)?cod\b",
+                ascii_lower,
+            )
+        )
+
+        if (
+            ("chuyen khoan" in ascii_lower or re.search(r"\bck\b", ascii_lower))
+            and not neg_bank
         ):
-            if "tien mat" in ascii_lower and not re.search(r"\bcod\b", ascii_lower) and "khi nhan hang" not in ascii_lower:
-                patch["payment_method"] = "COD" if negated_bank else "Tiền mặt trực tiếp"
-            else:
-                patch["payment_method"] = "COD"
-        elif not negated_bank and ("chuyen khoan" in ascii_lower or re.search(r"\bck\b", ascii_lower)):
             patch["payment_method"] = "Chuyển khoản"
+        elif "tien mat" in ascii_lower and not neg_cash:
+            patch["payment_method"] = "Tiền mặt trực tiếp"
+        elif (re.search(r"\bcod\b", ascii_lower) or "khi nhan hang" in ascii_lower) and not neg_cod:
+            patch["payment_method"] = "COD"
 
         # 4. Extract customer name and optional pre-phone address when paired with phone/sdt
         _bad_name_labels = {
@@ -2407,8 +2433,10 @@ class ChatService:
             confirmed_info: list[str] | None = None,
             open_questions: list[str] | None = None,
             recent_rows_ctx: list[dict[str, Any]] | None = None,
+            draft_payload: dict[str, Any] | None = None,
         ) -> tuple[str | None, str | None]:
             ho_id: str | None = None
+            ho_status: str | None = None
             ho_is_dup = False
             try:
                 ho = self.handoff_service.create_handoff(
@@ -2427,6 +2455,7 @@ class ChatService:
                     duplicate_cooldown_seconds=self.settings.handoff_duplicate_reply_cooldown_seconds,
                 )
                 ho_id = str(ho["id"])
+                ho_status = str(ho.get("status") or "pending_agent")
                 ho_is_dup = bool(ho.get("duplicate"))
             except Exception:
                 logger.exception(
@@ -2445,10 +2474,12 @@ class ChatService:
                         customer_message=clean_question,
                         recent_rows=recent_rows_ctx or [],
                         handoff_id=ho_id,
+                        related_products=related_products or [],
+                        draft_payload=draft_payload,
                     )
                 except Exception:
                     logger.debug("Escalation record failed during fallback handoff", exc_info=True)
-            return ho_id, ("pending_agent" if ho_id else None)
+            return ho_id, (ho_status if ho_id else None)
 
         def _record_metric(
             *,
@@ -2729,6 +2760,7 @@ class ChatService:
                         f"Anh/chị vui lòng thử lại sau giây lát hoặc liên hệ trực tiếp hotline {cskh_hotline} / {sales_hotline} của {brand_name} ạ."
                     )
                 if not ho_is_dup:
+                    _direct_draft = self.order_draft_service.get_draft(team_id, clean_user_id, clean_conv_id)
                     self.escalation_service.record_escalation(
                         team_id=team_id,
                         user_id=clean_user_id,
@@ -2737,6 +2769,7 @@ class ChatService:
                         customer_message=clean_question,
                         recent_rows=recent_rows,
                         handoff_id=handoff_id,
+                        draft_payload=(_direct_draft or {}).get("payload"),
                     )
                 saved_user_ho = self.db.append_message(
                     team_id=team_id,
@@ -2830,6 +2863,7 @@ class ChatService:
                         f"Anh/chị vui lòng thử lại sau giây lát hoặc liên hệ trực tiếp PKD {sales_hotline} của {brand_name} ạ."
                     )
                 if not ho_is_dup:
+                    _ma_draft = self.order_draft_service.get_draft(team_id, clean_user_id, clean_conv_id)
                     self.escalation_service.record_escalation(
                         team_id=team_id,
                         user_id=clean_user_id,
@@ -2838,6 +2872,7 @@ class ChatService:
                         customer_message=clean_question,
                         recent_rows=recent_rows,
                         handoff_id=handoff_id,
+                        draft_payload=(_ma_draft or {}).get("payload"),
                     )
                 saved_user_ma = self.db.append_message(
                     team_id=team_id,
@@ -3564,7 +3599,14 @@ class ChatService:
                                 else ""
                             )
                             can_inherit_qty = (
-                                prior_state in {"ambiguous", "missing_context"}
+                                (
+                                    prior_state == "ambiguous"
+                                    and (
+                                        (bool(cur_matched_id) and cur_matched_id in (conv_ctx.get("mentioned_products") or []))
+                                        or bool(pu_res is not None and pu_res.entities.referential_markers)
+                                    )
+                                )
+                                or prior_state == "missing_context"
                                 or (bool(prior_sel_id) and prior_sel_id == cur_matched_id)
                             )
                             if can_inherit_qty:
@@ -3604,7 +3646,18 @@ class ChatService:
                             and pu_res.candidates
                             and not turn_analysis.resolved_skus
                         )
-                        clear_sel = bool(is_topic_reset or has_explicit_new_catalog_topic)
+                        is_warranty_or_handoff_switch = bool(
+                            not turn_analysis.resolved_skus
+                            and (
+                                "warranty_pushback" in turn_analysis.intents
+                                or new_intent == "handoff_intent"
+                            )
+                        )
+                        clear_sel = bool(
+                            is_topic_reset
+                            or has_explicit_new_catalog_topic
+                            or is_warranty_or_handoff_switch
+                        )
                         new_mentioned = (
                             []
                             if (pu_res.status == "not_found_in_verified_catalog" or is_desc_only_match)
@@ -3813,6 +3866,8 @@ class ChatService:
                             customer_message=clean_question,
                             recent_rows=recent_rows,
                             handoff_id=handoff_id,
+                            related_products=related_prods,
+                            draft_payload=(active_draft or {}).get("payload"),
                         )
 
                     saved_user_ho = self.db.append_message(
@@ -4262,14 +4317,43 @@ class ChatService:
                 if decision_res is not None and decision_res.matched_product is not None:
                     mp_e = decision_res.matched_product
                     esc_related_prods.append({"name": mp_e.name, "sku": mp_e.sku, "spec_unit": mp_e.spec_unit})
-                esc_handoff_id, esc_handoff_status = _create_fallback_handoff(
-                    reason=f"Trợ lý AI chuyển tiếp nhân viên ({escalation_reason})",
-                    esc_reason=escalation_reason,
-                    related_products=esc_related_prods,
-                    confirmed_info=(decision_res.verified_facts if decision_res else []),
-                    open_questions=(decision_res.missing_information if decision_res else []),
-                    recent_rows_ctx=recent_rows,
+                elif pu_res is not None and pu_res.candidates:
+                    for c_e in pu_res.candidates[:3]:
+                        esc_related_prods.append({"name": c_e.name, "sku": c_e.sku, "spec_unit": c_e.spec_unit})
+                esc_reason_label = (
+                    "Khách hàng khiếu nại / sự cố đơn hàng"
+                    if escalation_reason == REASON_COMPLAINT
+                    else (
+                        "Khách hàng yêu cầu gặp nhân viên hỗ trợ"
+                        if escalation_reason == REASON_HUMAN_REQUEST
+                        else f"Trợ lý AI chuyển tiếp nhân viên ({escalation_reason})"
+                    )
                 )
+                if esc_handoff_id is None:
+                    esc_handoff_id, esc_handoff_status = _create_fallback_handoff(
+                        reason=esc_reason_label,
+                        esc_reason=escalation_reason,
+                        related_products=esc_related_prods,
+                        confirmed_info=(decision_res.verified_facts[:4] if decision_res else []),
+                        open_questions=(decision_res.missing_information[:4] if decision_res else []),
+                        recent_rows_ctx=recent_rows,
+                        draft_payload=(active_draft or {}).get("payload"),
+                    )
+                else:
+                    try:
+                        self.escalation_service.record_escalation(
+                            team_id=team_id,
+                            user_id=clean_user_id,
+                            conversation_id=clean_conv_id,
+                            reason=escalation_reason,
+                            customer_message=clean_question,
+                            recent_rows=recent_rows,
+                            handoff_id=esc_handoff_id,
+                            related_products=esc_related_prods,
+                            draft_payload=(active_draft or {}).get("payload"),
+                        )
+                    except Exception:
+                        logger.debug("Escalation record failed on active handoff", exc_info=True)
 
             if answer and self._is_truncated_reply(answer, llm_diag.get("finish_reason")):
                 logger.warning(

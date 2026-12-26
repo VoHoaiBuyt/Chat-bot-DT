@@ -51,8 +51,13 @@ def _format_items_product_name(items: list[dict[str, Any]]) -> str:
     )
 
 
-def _sync_top_level_from_items(payload: dict[str, Any]) -> dict[str, Any]:
+def _sync_top_level_from_items(
+    payload: dict[str, Any],
+    *,
+    clear_fields: set[str] | None = None,
+) -> dict[str, Any]:
     """Synchronize legacy top-level single-SKU fields from payload['items'] (and vice versa)."""
+    cleared = clear_fields or set()
     raw_items = payload.get("items")
     if isinstance(raw_items, list):
         norm_items = [ni for it in raw_items if (ni := _normalize_cart_item(it)) is not None]
@@ -63,13 +68,15 @@ def _sync_top_level_from_items(payload: dict[str, Any]) -> dict[str, Any]:
             payload["product_id"] = str(norm_items[0].get("product_id") or "")
             payload["product_name"] = _format_items_product_name(norm_items)
             payload["quantity"] = total_qty
-            if len(norm_items) == 1:
+            if "unit_price" in cleared:
+                payload.pop("unit_price", None)
+            elif len(norm_items) == 1:
                 payload["unit_price"] = int(norm_items[0].get("unit_price", 0) or 0)
             else:
                 payload["unit_price"] = int(round(total_sub / total_qty)) if total_qty > 0 else 0
-            if payload.get("subtotal") in (None, 0) and total_sub > 0:
+            if "subtotal" not in cleared and payload.get("subtotal") in (None, 0) and total_sub > 0:
                 payload["subtotal"] = total_sub
-            if payload.get("total_amount") in (None, 0) and total_sub > 0:
+            if "total_amount" not in cleared and payload.get("total_amount") in (None, 0) and total_sub > 0:
                 discount = int(payload.get("discount", 0) or 0)
                 ship = int(payload.get("shipping_fee", 0) or 0)
                 payload["total_amount"] = max(0, total_sub - discount + ship)
@@ -187,7 +194,7 @@ class OrderDraftService:
                     elif v is not None and (isinstance(v, (dict, list, bool, int, float)) or str(v).strip() != ""):
                         merged[k] = v
 
-                _sync_top_level_from_items(merged)
+                _sync_top_level_from_items(merged, clear_fields=clear_fields)
                 payload_json = json.dumps(merged, ensure_ascii=False)
                 conn.execute(
                     """
@@ -322,6 +329,11 @@ class OrderDraftService:
                 product_field_changed = True
             safe_patch[key] = val
 
+        sku_or_name_changed = (
+            ("product_name" in safe_patch and prev_payload.get("product_name") != safe_patch["product_name"])
+            or ("product_id" in safe_patch and prev_payload.get("product_id") != safe_patch["product_id"])
+        )
+
         # If caller explicitly replaced single-SKU fields without providing items, keep items synced
         if explicit_product_change and "items" not in safe_patch and any(
             k in safe_patch for k in ("product_id", "product_name", "quantity", "unit_price")
@@ -330,10 +342,18 @@ class OrderDraftService:
             if not isinstance(prev_items, list) or len(prev_items) <= 1:
                 updated_item = _normalize_cart_item(
                     {
-                        "product_id": safe_patch.get("product_id", prev_payload.get("product_id", "")),
+                        "product_id": (
+                            safe_patch.get("product_id", "")
+                            if ("product_name" in safe_patch and "product_id" not in safe_patch)
+                            else safe_patch.get("product_id", prev_payload.get("product_id", ""))
+                        ),
                         "product_name": safe_patch.get("product_name", prev_payload.get("product_name", "")),
                         "quantity": safe_patch.get("quantity", prev_payload.get("quantity", 0)),
-                        "unit_price": safe_patch.get("unit_price", prev_payload.get("unit_price", 0)),
+                        "unit_price": (
+                            safe_patch["unit_price"]
+                            if "unit_price" in safe_patch
+                            else (0 if sku_or_name_changed else prev_payload.get("unit_price", 0))
+                        ),
                     }
                 )
                 if updated_item is not None:
@@ -349,8 +369,12 @@ class OrderDraftService:
                 prev_addr = str(prev_payload.get("address", "") or "").strip()
                 road_hint = str(patch["address_components"].get("road_hint", "") or "").strip()
                 if prev_addr and road_hint:
-                    road_label = f"Đường {road_hint}" if not road_hint.lower().startswith(("đường", "duong")) else road_hint
-                    if road_hint.lower() not in prev_addr.lower():
+                    road_low = road_hint.lower()
+                    has_addr_prefix = road_low.startswith(
+                        ("đường", "duong", "hẻm", "hem", "ngõ", "ngo", "ngách", "ngach", "số ", "so ", "thôn ", "thon ", "ấp ", "ap ", "khu ")
+                    )
+                    road_label = road_hint if has_addr_prefix else f"Đường {road_hint}"
+                    if road_low not in prev_addr.lower():
                         safe_patch["address"] = f"{road_label}, {prev_addr}"
                 else:
                     built = self.format_address_from_components(merged_comp)
@@ -362,10 +386,6 @@ class OrderDraftService:
             fields_to_clear = {
                 k for k in (_COMPUTED_TOTAL_FIELDS | {"promotion_id"}) if k not in safe_patch
             }
-            sku_or_name_changed = (
-                ("product_name" in safe_patch and prev_payload.get("product_name") != safe_patch["product_name"])
-                or ("product_id" in safe_patch and prev_payload.get("product_id") != safe_patch["product_id"])
-            )
             if sku_or_name_changed and "unit_price" not in safe_patch:
                 fields_to_clear.add("unit_price")
 
@@ -777,6 +797,40 @@ class OrderDraftService:
         if ascii_lower in {"cai do", "nhu tren", "dung thong tin vua roi", "thoi lay nhu cu", "nhu cu"}:
             resolved["matched"] = True
             resolved["action"] = "reuse_previous_info"
+            return resolved
+
+        # Short payment-method replies when awaiting payment or open draft
+        if pending_field in {"payment_method", ""}:
+            if ascii_lower in {"cod", "ship cod", "thanh toan khi nhan hang"}:
+                resolved["matched"] = True
+                resolved["action"] = "update_payment_method"
+                resolved["patch"] = {"payment_method": "COD", "pending_field": ""}
+                return resolved
+            if ascii_lower in {"ck", "chuyen khoan"}:
+                resolved["matched"] = True
+                resolved["action"] = "update_payment_method"
+                resolved["patch"] = {"payment_method": "Chuyển khoản", "pending_field": ""}
+                return resolved
+            if ascii_lower == "tien mat":
+                resolved["matched"] = True
+                resolved["action"] = "update_payment_method"
+                resolved["patch"] = {"payment_method": "Tiền mặt trực tiếp", "pending_field": ""}
+                return resolved
+
+        # Short Vietnamese street-name reply (e.g. "đường Lê Lợi", "hẻm 15 đường Lê Lợi")
+        if (
+            len(ascii_lower) <= 50
+            and not any(k in ascii_lower for k in ("phuong ", "quan ", "huyen ", "tinh ", "tp ", "thanh pho"))
+            and re.match(r"^(?:hem\s+\S+\s+)?duong\s+[a-z0-9\s]{2,35}$", ascii_lower)
+        ):
+            clean_street = re.sub(r"^(?:đường|duong)\s+", "", raw.strip(" .,!?"), flags=re.IGNORECASE).strip()
+            comp = dict(payload.get("address_components") or {})
+            comp["road_hint"] = clean_street
+            if "khong co so nha" in ascii_lower or "ko co so nha" in ascii_lower:
+                comp["no_house_number"] = True
+            resolved["matched"] = True
+            resolved["action"] = "update_address_hint"
+            resolved["patch"] = {"address_components": comp, "pending_field": ""}
             return resolved
 
         # Road/location hint like "DT8 nha", "DT8 nha khong co so nha", "QL1A"

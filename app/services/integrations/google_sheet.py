@@ -522,3 +522,38 @@ def append_support_request_to_sheet(
     except Exception as exc:
         logger.exception("Failed to append support request to Google Sheet")
         return (False, str(exc))
+
+
+def update_support_status_in_sheet(
+    settings: Settings,
+    *,
+    handoff_id: str,
+    new_status: str,
+) -> tuple[bool, str | None]:
+    """Best-effort update of column 7 (Trạng thái) on the support sheet matching ``[handoff_id]``."""
+    clean_id = (handoff_id or "").strip()
+    if not settings.enable_google_sheet or not settings.google_sheet_id or not clean_id:
+        return False, None
+    cred_dict, credentials_path, err = _resolve_gspread_credentials(settings)
+    if err is not None:
+        return False, err
+    try:
+        import gspread
+
+        gc = _open_gspread_client(gspread, cred_dict, credentials_path)
+        sh = gc.open_by_key(settings.google_sheet_id)
+        sheet_name = (settings.google_support_sheet_name or "Cần hỗ trợ").strip() or "Cần hỗ trợ"
+        ws = sh.worksheet(sheet_name)
+        if not hasattr(ws, "col_values") or not hasattr(ws, "update_cell"):
+            return False, "worksheet does not support status update"
+        marker = f"[{clean_id}]"
+        values = [str(v or "") for v in ws.col_values(6)]
+        # Walk bottom-up so the most recent matching escalation row gets updated first.
+        for row_idx in range(len(values), 1, -1):
+            if marker in values[row_idx - 1]:
+                ws.update_cell(row_idx, 7, new_status)
+                return True, None
+        return False, "handoff_id not found in support sheet"
+    except Exception as exc:
+        logger.warning("Failed updating support sheet status for handoff=%s: %s", clean_id, exc)
+        return False, str(exc)

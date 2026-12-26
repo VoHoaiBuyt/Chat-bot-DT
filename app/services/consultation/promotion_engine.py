@@ -933,12 +933,19 @@ def extract_requested_quantity(query: str) -> int | None:
     # Reject negative quantities tied to a unit or buy verb (e.g. "mua -3 hũ").
     if has_negative_quantity_query(query):
         return None
-
     # Strip embedded pack-size counts (e.g. "lốc 6 hũ" -> "lốc", "hộp 4 chén" -> "hộp", "thùng 60 hũ" -> "thùng")
     masked = _PACK_SIZE_WEIGHT_INNER_RE.sub(r"\1", ascii_lower)
     masked = _PACK_SIZE_DESCRIPTOR_RE.sub(r"\1", masked)
     masked = _PACK_SIZE_BARE_TRAY_RE.sub(r"\1", masked)
 
+    # Reject fractional slash/half quantities (e.g. "mua 1/2 hộp", "mua nửa thùng").
+    # Note: "nửa chục hũ" is intentionally NOT blocked because "chuc" is not in unit_pat.
+    if (
+        re.search(rf"\b\d+\s*/\s*\d+\s*{unit_pat}\b", masked)
+        or re.search(r"\b(?:mua|dat|lay|order|buy)\s+\d+\s*/\s*\d+\b", masked)
+        or re.search(rf"\bnua\s+{unit_pat}\b", masked)
+    ):
+        return None
     # Reject fractional/decimal quantities tied to a unit or buy verb (e.g. "mua 1.5 hộp").
     if re.search(rf"\b\d+[.,]\d+\s*{unit_pat}\b", masked) or re.search(
         r"\b(?:mua|dat|lay|order|buy)\s+\d+[.,]\d+\b", masked
@@ -948,26 +955,25 @@ def extract_requested_quantity(query: str) -> int | None:
     # while ignoring gift-inclusive totals such as "mua 7 tặng 1 là 8 hũ".
     if any(k in masked for k in ("cong them", "them ", "tong cong", "tong la", "tong ", "+")):
         m_total = re.search(
-            rf"\b(?:la|tong(?:\s+cong)?|thanh)\s+(?<![\d.,\-+])(\d{{1,4}})(?![.,]\d)\s*{unit_pat}\b",
+            rf"\b(?:la|tong(?:\s+cong)?|thanh)\s+(?<![\d.,\-+/])(\d{{1,4}})(?![.,/]\d)\s*{unit_pat}\b",
             masked,
         )
         if m_total and not re.search(r"\btang\s+\d", masked[: m_total.start()]):
             total_qty = int(m_total.group(1))
             return total_qty if total_qty > 0 else None
 
-    m_unit = re.search(rf"(?<![\d.,\-+])(\d{{1,4}})(?![.,]\d)\s*{unit_pat}\b", masked)
+    m_unit = re.search(rf"(?<![\d.,\-+/])(\d{{1,4}})(?![.,/]\d)\s*{unit_pat}\b", masked)
     if m_unit:
         qty = int(m_unit.group(1))
         return qty if qty > 0 else None
 
     m_buy = re.search(
-        r"\b(?:mua|dat|lay|order|buy)\s+(?<![\d.,\-+])(\d{1,4})(?![.,]\d)\b(?!\s*(?:ml|g|gr|gram|kg|k|d|vnd|nghin|ngan|tr|trieu)\b)",
+        r"\b(?:mua|dat|lay|order|buy)\s+(?<![\d.,\-+/])(\d{1,4})(?![.,/]\d)\b(?!\s*(?:ml|g|gr|gram|kg|k|d|vnd|nghin|ngan|tr|trieu)\b)",
         masked,
     )
     if m_buy:
         qty = int(m_buy.group(1))
         return qty if qty > 0 else None
-
     # Vietnamese number words directly preceding a product unit (e.g. "mua hai lốc", "lấy nửa chục hũ", "một thùng")
     # Exclude non-quantity idioms like "một số", "một ít", "ba bầu" (unit list already prevents those).
     word_alt = "|".join(sorted(_VI_NUMBER_WORDS.keys(), key=len, reverse=True))
